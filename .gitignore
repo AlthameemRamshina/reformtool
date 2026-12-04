@@ -1,0 +1,14 @@
+node_modules
+dist
+*.local
+.DS_Store
+
+# This project's logins. .env.example is the list of names, with no values in it.
+.env
+.env.*
+!.env.example
+.vercel
+
+# Kept on this machine only, and out of iCloud: installed packages, this project's sign-ins,
+# and git's own folder (.git is a pointer to .git.nosync).
+*.nosync

@@ -1,0 +1,453 @@
+/*
+ * The workspace stylesheet.
+ *
+ * Three layers of colour:
+ *   1. The concept palette, fixed: ink2, ink3, line, bg, blush, butter, mint …
+ *   2. Brand roles, set per tenant at runtime as --brand-* on :root (see applyBrand in src/ui/brand.ts):
+ *        action = the one primary action on a screen, and anything late
+ *        here   = where you are (active navigation, selection)
+ *        focus  = today, and the ink of charts
+ *        soft   = a quiet accent
+ *        ink    = text and strong buttons
+ *   3. Shades of a role, derived with color-mix() so any brand colour gets its own tints.
+ *
+ * Web only: the shell carries `.desk` (min-width 1180px). Public pages do not.
+ */
+@import 'tailwindcss';
+
+/* ---------- Poppins, self-hosted */
+@font-face { font-family: 'Poppins'; font-style: normal; font-weight: 400; font-display: swap; src: url('/fonts/poppins-400-latinext.woff2') format('woff2'); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: 'Poppins'; font-style: normal; font-weight: 400; font-display: swap; src: url('/fonts/poppins-400-latin.woff2') format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: 'Poppins'; font-style: normal; font-weight: 500; font-display: swap; src: url('/fonts/poppins-500-latinext.woff2') format('woff2'); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: 'Poppins'; font-style: normal; font-weight: 500; font-display: swap; src: url('/fonts/poppins-500-latin.woff2') format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: 'Poppins'; font-style: normal; font-weight: 600; font-display: swap; src: url('/fonts/poppins-600-latinext.woff2') format('woff2'); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: 'Poppins'; font-style: normal; font-weight: 600; font-display: swap; src: url('/fonts/poppins-600-latin.woff2') format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: 'Poppins'; font-style: normal; font-weight: 700; font-display: swap; src: url('/fonts/poppins-700-latinext.woff2') format('woff2'); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: 'Poppins'; font-style: normal; font-weight: 700; font-display: swap; src: url('/fonts/poppins-700-latin.woff2') format('woff2'); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+
+/* ---------- brand roles: the only values a tenant changes */
+:root {
+  --brand-action: #e71c49;
+  --brand-action-d: color-mix(in srgb, var(--brand-action) 85%, #000);
+  --brand-on-action: #fff;
+  --brand-ink: #261723;
+  --brand-here: #fae100;
+  --brand-on-here: #261723;
+  --brand-focus: #471e60;
+  --brand-on-focus: #fff;
+  --brand-soft: #a2a2fc;
+}
+
+/* ---------- tokens that never change */
+@theme {
+  --font-sans: 'Poppins', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+
+  /* The concept's type scale. Body copy is 13px; rows and controls 12.5px. */
+  --text-2xs: 10.5px;
+  --text-2xs--line-height: 1.3;
+  --text-xs: 11px;
+  --text-xs--line-height: 1.35;
+  --text-sm: 12px;
+  --text-sm--line-height: 1.4;
+  --text-base: 12.5px;
+  --text-base--line-height: 1.4;
+  --text-md: 13.5px;
+  --text-md--line-height: 1.4;
+  --text-lg: 15px;
+  --text-lg--line-height: 1.4;
+  --text-xl: 20px;
+  --text-xl--line-height: 1.2;
+  --text-2xl: 22px;
+  --text-2xl--line-height: 1.3;
+  --text-3xl: 30px;
+  --text-3xl--line-height: 1.15;
+  --text-4xl: 34px;
+  --text-4xl--line-height: 1.15;
+
+  --color-ink2: #6a5e67;
+  --color-ink3: #9c9299;
+  --color-line: #ece8eb;
+  --color-line2: #f4f1f3;
+  --color-bg: #f6f4f5;
+  --color-card: #ffffff;
+  --color-kcol: #efecee;
+  --color-crimson: #e71c49;
+  --color-crimson-d: #c4123a;
+  --color-blush: #fde9ee;
+  --color-blush2: #fad3dc;
+  --color-yellow: #fae100;
+  --color-butter: #fff7bf;
+  --color-amber: #7a5a00;
+  --color-purple: #471e60;
+  --color-lilac: #f0e8f6;
+  --color-lav: #a2a2fc;
+  --color-lav1: #eaeaff;
+  --color-lavink: #3b3ba8;
+  --color-mint: #ddf6e6;
+  --color-green: #12885b;
+  --color-green-d: #0d6b47;
+  --color-peach: #ffe7d6;
+  --color-sky: #dff1fb;
+  --color-skyink: #0d5880;
+
+  --radius-tag: 6px;
+  --radius-ctl: 9px;
+  --radius-btn: 10px;
+  --radius-kcard: 12px;
+  --radius-pop: 14px;
+  --radius-card: 16px;
+  --radius-modal: 20px;
+
+  --shadow-card: 0 1px 2px rgb(38 23 35 / 0.04);
+  --shadow-raise: 0 2px 6px rgb(38 23 35 / 0.08);
+  --shadow-fly: 0 18px 50px rgb(38 23 35 / 0.16);
+  --shadow-pop: 0 22px 60px rgb(38 23 35 / 0.2);
+  --shadow-drawer: -24px 0 60px rgb(38 23 35 / 0.2);
+  --shadow-modal: 0 30px 80px rgb(38 23 35 / 0.28);
+
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+/* Role colours point at the brand variables themselves, so a preview can re-brand one subtree. */
+@theme inline {
+  --color-ink: var(--brand-ink);
+  --color-action: var(--brand-action);
+  --color-action-d: var(--brand-action-d);
+  --color-on-action: var(--brand-on-action);
+  /* A tint to sit behind late things, and the ink that reads on it. */
+  --color-action-tint: color-mix(in srgb, var(--brand-action) 10%, #fff);
+  --color-action-tint2: color-mix(in srgb, var(--brand-action) 19%, #fff);
+  --color-action-ink: color-mix(in srgb, var(--brand-action) 78%, #000);
+  --color-here: var(--brand-here);
+  --color-on-here: var(--brand-on-here);
+  --color-here-tint: color-mix(in srgb, var(--brand-here) 26%, #fff);
+  --color-here-wash: color-mix(in srgb, var(--brand-here) 12%, #fff);
+  --color-focus: var(--brand-focus);
+  --color-on-focus: var(--brand-on-focus);
+  --color-focus-tint: color-mix(in srgb, var(--brand-focus) 10%, #fff);
+  --color-soft: var(--brand-soft);
+  --color-soft-tint: color-mix(in srgb, var(--brand-soft) 22%, #fff);
+  --color-soft-wash: color-mix(in srgb, var(--brand-soft) 12%, #fff);
+  --color-soft-line: color-mix(in srgb, var(--brand-soft) 45%, #fff);
+  --color-soft-ink: color-mix(in srgb, var(--brand-soft) 45%, #1c1c8a);
+}
+
+/* ---------- base */
+@layer base {
+  *,
+  ::before,
+  ::after {
+    border-color: var(--color-line);
+  }
+  html {
+    background: var(--color-bg);
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.4;
+    color: var(--brand-ink);
+    background: var(--color-bg);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+  svg {
+    flex: none;
+  }
+  button,
+  [role='button'],
+  summary {
+    cursor: pointer;
+  }
+  button:disabled,
+  [aria-disabled='true'] {
+    cursor: not-allowed;
+  }
+  ::placeholder {
+    color: var(--color-ink3);
+    opacity: 1;
+  }
+  ::selection {
+    background: color-mix(in srgb, var(--brand-here) 55%, transparent);
+    color: var(--brand-ink);
+  }
+  /* One focus ring for everything that takes the keyboard. Controls with a border draw their own. */
+  :focus {
+    outline: none;
+  }
+  :focus-visible {
+    outline: 2px solid var(--brand-ink);
+    outline-offset: 2px;
+  }
+  /* Quiet scrollbars. */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #d9d2d7 transparent;
+  }
+  ::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: #d9d2d7;
+    border-radius: 99px;
+    border: 3px solid transparent;
+    background-clip: content-box;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: #bfb5bc;
+  }
+  input[type='number']::-webkit-inner-spin-button,
+  input[type='number']::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
+  }
+  input[type='time']::-webkit-calendar-picker-indicator {
+    opacity: 0.45;
+    cursor: pointer;
+  }
+}
+
+/* ---------- utilities */
+/* Numbers that line up in columns. */
+@utility num {
+  font-variant-numeric: tabular-nums;
+}
+/* The shell is built for a desk: below this width it scrolls sideways rather than reflow. */
+@utility desk {
+  min-width: 1180px;
+}
+/* An input's own focus state: ink edge and a wash of the "here" colour, as the concept draws it. */
+@utility ctl-focus {
+  &:focus-visible,
+  &:focus-within:has(:focus-visible),
+  &[data-state='open'] {
+    outline: none;
+    border-color: var(--brand-ink);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand-here) 45%, transparent);
+  }
+}
+/* Small caps heading above a group. */
+@utility h-sec {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--color-ink3);
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+/* ---------- motion: short, ease-out, transform and opacity only */
+@keyframes ui-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes ui-fade-out {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes ui-pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+@keyframes ui-pop-out {
+  to {
+    opacity: 0;
+    transform: scale(0.97);
+  }
+}
+@keyframes ui-modal-in {
+  from {
+    opacity: 0;
+    transform: scale(0.97) translateY(6px);
+  }
+}
+@keyframes ui-modal-out {
+  to {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+}
+@keyframes ui-drawer-in {
+  from {
+    transform: translateX(100%);
+  }
+}
+@keyframes ui-drawer-out {
+  to {
+    transform: translateX(100%);
+  }
+}
+@keyframes ui-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes ui-pulse {
+  50% {
+    opacity: 0.55;
+  }
+}
+
+@layer components {
+  /* Anything anchored to a trigger grows out of it. */
+  .ui-pop {
+    transform-origin: var(--radix-popover-content-transform-origin, var(--radix-dropdown-menu-content-transform-origin, var(--radix-tooltip-content-transform-origin, center)));
+  }
+  .ui-pop[data-state='open'] {
+    animation: ui-pop-in 150ms var(--ease-out);
+  }
+  .ui-pop[data-state='closed'] {
+    animation: ui-pop-out 90ms var(--ease-out);
+  }
+  /* The first tooltip waits and eases in; the next ones, while the pointer keeps moving, are instant. */
+  .ui-tip[data-state='delayed-open'] {
+    animation: ui-pop-in 125ms var(--ease-out);
+  }
+  .ui-scrim[data-state='open'] {
+    animation: ui-fade-in 200ms var(--ease-out);
+  }
+  .ui-scrim[data-state='closed'] {
+    animation: ui-fade-out 150ms var(--ease-out);
+  }
+  /* A modal belongs to no trigger: it stays centred. */
+  .ui-modal[data-state='open'] {
+    animation: ui-modal-in 200ms var(--ease-out);
+  }
+  .ui-modal[data-state='closed'] {
+    animation: ui-modal-out 130ms var(--ease-out);
+  }
+  .ui-drawer[data-state='open'] {
+    animation: ui-drawer-in 300ms var(--ease-drawer);
+  }
+  .ui-drawer[data-state='closed'] {
+    animation: ui-drawer-out 200ms var(--ease-out);
+  }
+  .ui-spin {
+    animation: ui-spin 600ms linear infinite;
+  }
+  .ui-skeleton {
+    animation: ui-pulse 1.4s ease-in-out infinite;
+  }
+  /* Pressable things answer the press. */
+  .ui-press {
+    transition:
+      transform 140ms var(--ease-out),
+      background-color 140ms ease,
+      border-color 140ms ease,
+      color 140ms ease,
+      box-shadow 140ms ease;
+  }
+  .ui-press:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+}
+
+/* Less movement, not none: fades stay, travel goes. */
+@media (prefers-reduced-motion: reduce) {
+  .ui-pop[data-state='open'],
+  .ui-tip[data-state='delayed-open'],
+  .ui-modal[data-state='open'],
+  .ui-drawer[data-state='open'] {
+    animation: ui-fade-in 150ms ease;
+  }
+  .ui-pop[data-state='closed'],
+  .ui-modal[data-state='closed'],
+  .ui-drawer[data-state='closed'] {
+    animation: ui-fade-out 100ms ease;
+  }
+  .ui-press:active:not(:disabled) {
+    transform: none;
+  }
+  .ui-skeleton {
+    animation: none;
+  }
+}
+
+/* ---------- toasts (sonner) */
+[data-sonner-toaster] {
+  --width: 360px;
+  font-family: var(--font-sans);
+}
+[data-sonner-toast].ui-toast {
+  background: #fff;
+  color: var(--brand-ink);
+  border: 1px solid var(--color-line);
+  border-radius: 12px;
+  box-shadow: var(--shadow-fly);
+  padding: 12px 14px;
+  gap: 10px;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+[data-sonner-toast].ui-toast [data-title] {
+  font-weight: 600;
+}
+[data-sonner-toast].ui-toast [data-description] {
+  color: var(--color-ink2);
+  font-size: 12px;
+}
+[data-sonner-toast].ui-toast[data-type='success'] [data-icon] {
+  color: var(--color-green);
+}
+[data-sonner-toast].ui-toast[data-type='error'] [data-icon] {
+  color: var(--brand-action);
+}
+[data-sonner-toast].ui-toast[data-type='warning'] [data-icon] {
+  color: var(--color-amber);
+}
+[data-sonner-toast].ui-toast [data-button] {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: var(--brand-ink);
+  color: #fff;
+  font-weight: 600;
+  font-size: 11.5px;
+}
+[data-sonner-toast].ui-toast [data-close-button] {
+  border-color: var(--color-line);
+  color: var(--color-ink2);
+  background: #fff;
+}
+
+/* ---------- print: the page without the tool around it (invoices, quotations) */
+@media print {
+  html,
+  body {
+    background: #fff !important;
+    min-width: 0 !important;
+  }
+  [data-chrome],
+  [data-sonner-toaster],
+  .no-print {
+    display: none !important;
+  }
+  .desk {
+    min-width: 0;
+  }
+  /* The shell is a fixed-height scroller on screen. On paper the page has to flow, or only the first screenful prints. */
+  .desk,
+  .desk > div,
+  .desk main {
+    display: block !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+  }
+  * {
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+    box-shadow: none !important;
+  }
+  .print-page {
+    break-after: page;
+  }
+}

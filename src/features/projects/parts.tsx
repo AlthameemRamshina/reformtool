@@ -1,0 +1,425 @@
+/**
+ * Pieces the projects pages share: how a task reads on a card, the filter row, the month's
+ * book in words, and the one way a task is moved between stages (dragged, picked from a
+ * menu or pressed in the drawer, it asks the same questions).
+ */
+import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
+import { CheckSquare, History, MessageSquareWarning, Sparkles } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { useAct, useView, type View } from '@/data';
+import { moveTask, sendForApproval } from '@/data/actions';
+import type { TaskInfo } from '@/data/select';
+import { canRunApproval } from '@/domain/access';
+import { stepAt } from '@/domain/tasks';
+import type { MonthKey, Stage, StageKind, Task, TaskStep } from '@/domain/types';
+import { addMonths, fmtMonth, fmtMonthShort, monthName } from '@/lib/dates';
+import { cn, sortBy, uniq } from '@/lib/util';
+import { useQuery } from '@/shell/params';
+import { Avatar, Button, Combobox, Dialog, DueChip, Field, LinkButton, MonthPicker, Pill, SearchInput, Select, Spacer, Switch, Textarea, Toolbar, linkClass, type ComboOption } from '@/ui';
+import { FILTER_KEYS, ORIGIN_LABEL, ORIGINS, STATE_LABEL, STATES, visibleBoards, type MonthRows, type NotCreatedLine, type TaskQuery, type TaskRow, type TaskState } from './filter';
+
+// ---------------------------------------------------------------- small readings of a task
+
+/** The step whose owner the task is waiting on right now, if it is anyone's turn. */
+export function turnStep(t: Task, kind: StageKind | undefined): TaskStep | undefined {
+  if (t.cancelledAt || t.completedAt) return undefined;
+  if (kind === 'todo') return t.steps.find((s) => !s.doneAt);
+  if (kind === 'active' || kind === 'review' || kind === 'client') return stepAt(t, t.stageId);
+  return undefined;
+}
+
+/** "November", or "Nov 2025" when the year is not the one being looked at. */
+export function fromLabel(workMonth: MonthKey, seenFrom: MonthKey): string {
+  return workMonth.slice(0, 4) === seenFrom.slice(0, 4) ? monthName(workMonth) : fmtMonthShort(workMonth);
+}
+
+export function ClientBadge({ client, className }: { client: TaskInfo['client']; className?: string }) {
+  if (!client) return <span className={cn('text-ink3', className)}>No client</span>;
+  return (
+    <span className={cn('inline-flex min-w-0 items-center gap-1.5', className)}>
+      <Avatar shape="square" size="xs" name={client.name} tone={client.tone} title="" />
+      <span className="truncate">{client.name}</span>
+    </span>
+  );
+}
+
+/** The marks a task carries wherever it is listed: carried over, changes asked for, an extra. */
+export function Marks({ row, month }: { row: TaskRow; month: MonthKey }) {
+  const t = row.task;
+  const carried = row.section === 'carried' || row.info.carried;
+  if (!carried && !t.changesRequested && t.origin !== 'extra') return null;
+  return (
+    <>
+      {carried ? (
+        <Pill tone="warn" icon={History}>
+          From {fromLabel(t.workMonth, month)}
+        </Pill>
+      ) : null}
+      {t.changesRequested ? (
+        <Pill tone="bad" icon={MessageSquareWarning}>
+          Changes asked for
+        </Pill>
+      ) : null}
+      {t.origin === 'extra' ? (
+        <Pill tone="pur" icon={Sparkles}>
+          Extra
+        </Pill>
+      ) : null}
+    </>
+  );
+}
+
+/** What a card says about a task. The frame around it (drag, click) belongs to the board. */
+export function CardBody({ row, month }: { row: TaskRow; month: MonthKey }) {
+  const { task: t, info } = row;
+  const ticked = t.checklist.filter((c) => c.done).length;
+  return (
+    <>
+      <div className="flex items-center gap-2 text-xs text-ink2">
+        <ClientBadge client={info.client} />
+        <span className="flex-1" />
+        <DueChip tone={info.due.tone}>{info.due.label}</DueChip>
+      </div>
+      <div className="text-base leading-snug font-medium break-words">{t.title}</div>
+      <div className="flex flex-wrap items-center gap-1 empty:hidden">
+        <Marks row={row} month={month} />
+      </div>
+      <div className="flex items-center gap-2 text-xs text-ink3">
+        <span className="truncate">{t.type}</span>
+        {t.checklist.length ? (
+          <span className="num inline-flex flex-none items-center gap-1" title="Checklist">
+            <CheckSquare size={12} aria-hidden="true" />
+            {ticked}/{t.checklist.length}
+            <span className="sr-only"> checklist items done</span>
+          </span>
+        ) : null}
+        <span className="flex-1" />
+        {info.unassigned ? <span className="font-medium text-action-ink">Unassigned</span> : null}
+        {info.responsible || info.unassigned ? <Avatar size="xs" name={info.responsible?.name ?? null} tone={info.responsible?.tone} title={info.responsible ? `${info.responsible.name}’s turn` : 'Nobody to do it yet'} /> : null}
+      </div>
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- moving a task
+
+type Ask = { seq: number; kind: 'back' | 'client'; task: Task; to: Stage; resolve: (moved: boolean) => void };
+
+export interface TaskMover {
+  /** Move a task to a stage of its board. Asks first where the move means something more. Resolves true once it has moved. */
+  move: (task: Task, to: Stage) => Promise<boolean>;
+  /** Open the "send back" question for an earlier stage. */
+  sendBack: (task: Task, to: Stage) => Promise<boolean>;
+  /** Render once, anywhere in the page. */
+  element: ReactNode;
+}
+
+/**
+ * One way to move a task, whoever asks (a drop on a column, a card's menu, the drawer):
+ *   back from a review or the client   asks whether changes are wanted, with a note that is required if so
+ *   on to a client stage               offers to send it for approval
+ * A refusal comes back from the action as a toast, and nothing on screen moves.
+ */
+export function useTaskMover(): TaskMover {
+  const v = useView();
+  const run = useAct();
+  const [ask, setAsk] = useState<Ask | null>(null);
+  const seq = useRef(0);
+  const view = useRef(v);
+  view.current = v;
+
+  const question = useCallback((kind: Ask['kind'], task: Task, to: Stage) => new Promise<boolean>((resolve) => setAsk({ seq: ++seq.current, kind, task, to, resolve })), []);
+
+  const move = useCallback(
+    async (task: Task, to: Stage): Promise<boolean> => {
+      if (to.id === task.stageId) return false;
+      const x = view.current;
+      const stages = x.stagesOf(task.boardId);
+      const fromAt = stages.findIndex((s) => s.id === task.stageId);
+      const toAt = stages.findIndex((s) => s.id === to.id);
+      const from = stages[fromAt];
+      if (from && toAt >= 0 && toAt < fromAt && (from.kind === 'review' || from.kind === 'client')) return question('back', task, to);
+      if (to.kind === 'client' && task.clientId && !task.cancelledAt && canRunApproval(x.access, task)) return question('client', task, to);
+      return (await run(() => moveTask(task.id, to.id), `Moved to ${to.name}`)) !== undefined;
+    },
+    [question, run],
+  );
+  const sendBack = useCallback((task: Task, to: Stage) => question('back', task, to), [question]);
+
+  const settle = (moved: boolean) => {
+    ask?.resolve(moved);
+    setAsk(null);
+  };
+  const last = useRef<Ask | null>(null);
+  if (ask) last.current = ask;
+  const shown = last.current;
+
+  const element = shown ? (
+    shown.kind === 'back' ? (
+      <BackDialog key={shown.seq} open={ask != null} task={shown.task} to={shown.to} onDone={settle} />
+    ) : (
+      <ClientDialog key={shown.seq} open={ask != null} task={shown.task} to={shown.to} onDone={settle} />
+    )
+  ) : null;
+  return { move, sendBack, element };
+}
+
+function BackDialog({ open, task, to, onDone }: { open: boolean; task: Task; to: Stage; onDone: (moved: boolean) => void }) {
+  const v = useView();
+  const run = useAct();
+  const stages = v.stagesOf(task.boardId);
+  const at = stages.findIndex((s) => s.id === task.stageId);
+  const earlier = at < 0 ? [to] : stages.slice(0, at);
+  const [toId, setToId] = useState(to.id);
+  const [changes, setChanges] = useState(true);
+  const [note, setNote] = useState('');
+  const [tried, setTried] = useState(false);
+  const target = earlier.find((s) => s.id === toId) ?? to;
+  const from = stages[at];
+  const missing = changes && !note.trim();
+
+  const submit = async () => {
+    setTried(true);
+    if (missing) return;
+    const done = await run(() => moveTask(task.id, target.id, changes ? { changes: true, note } : { note }), changes ? `Sent back to ${target.name} with changes` : `Moved back to ${target.name}`);
+    if (done !== undefined) onDone(true);
+  };
+
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(o) => !o && onDone(false)}
+      size="sm"
+      title="Send this back?"
+      description={`${task.title} is in ${from?.name ?? 'its stage'}. Sending it back hands it to whoever does ${target.name}.`}
+      onSubmit={submit}
+      footer={
+        <>
+          <Button variant="ghost" onClick={() => onDone(false)}>
+            Cancel
+          </Button>
+          <Button variant="primary" type="submit" loading={run.pending}>
+            Send back
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-4">
+        {earlier.length > 1 ? (
+          <Field label="Back to">
+            <Select value={target.id} onChange={setToId} options={earlier.map((s) => ({ value: s.id, label: s.name }))} />
+          </Field>
+        ) : null}
+        <Switch checked={changes} onChange={setChanges} label="Changes are needed" />
+        <Field label={changes ? 'What needs to change' : 'Note'} required={changes} hint={changes ? 'Its owner is told, and the card is marked “changes asked for”.' : 'Optional. It is kept in the task’s history.'} error={tried && missing ? 'Say what needs to change.' : undefined}>
+          <Textarea value={note} onChange={(e) => setNote(e.target.value)} rows={3} autoFocus />
+        </Field>
+      </div>
+    </Dialog>
+  );
+}
+
+function ClientDialog({ open, task, to, onDone }: { open: boolean; task: Task; to: Stage; onDone: (moved: boolean) => void }) {
+  const v = useView();
+  const run = useAct();
+  const client = v.clientLabel(task.clientId)?.name ?? 'The client';
+  const send = async () => {
+    const done = await run(() => sendForApproval(task.id), `Sent to ${client} for approval`);
+    if (done !== undefined) onDone(true);
+  };
+  const justMove = async () => {
+    const done = await run(() => moveTask(task.id, to.id), `Moved to ${to.name}`);
+    if (done !== undefined) onDone(true);
+  };
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(o) => !o && onDone(false)}
+      size="sm"
+      title="Send it to the client for approval?"
+      description={`${client} gets a link to approve “${task.title}” or ask for changes. Moving it without sending leaves it in ${to.name} with nothing sent.`}
+      onSubmit={send}
+      footer={
+        <>
+          <Button variant="ghost" onClick={() => onDone(false)}>
+            Cancel
+          </Button>
+          <Button variant="outline" onClick={justMove} disabled={run.pending}>
+            Move without sending
+          </Button>
+          <Button variant="primary" type="submit" loading={run.pending}>
+            Send for approval
+          </Button>
+        </>
+      }
+    >
+      {null}
+    </Dialog>
+  );
+}
+
+// ---------------------------------------------------------------- the filter row
+
+/** The filters every task list shares. They live in the URL, so a filtered list can be linked and saved. */
+export function TaskFilters({ query, showBoard, end, only }: { query: TaskQuery; showBoard?: boolean; end?: ReactNode; only?: ReadonlyArray<'q' | 'client' | 'owner' | 'type' | 'origin' | 'state'> }) {
+  const v = useView();
+  const q = useQuery();
+  const has = (k: 'q' | 'client' | 'owner' | 'type' | 'origin' | 'state') => !only || only.includes(k);
+  const scope = useMemo(() => (showBoard || !query.boardId ? v.tasks : v.tasks.filter((t) => t.boardId === query.boardId)), [v, showBoard, query.boardId]);
+
+  const clients = useMemo<ComboOption[]>(() => {
+    const ids = uniq(scope.map((t) => t.clientId).filter((id): id is string => !!id));
+    const named = sortBy(
+      ids.map((id) => v.clientLabel(id)).filter((c): c is NonNullable<typeof c> => !!c),
+      (c) => c.name,
+    ).map((c): ComboOption => ({ value: c.id, label: c.name }));
+    return scope.some((t) => !t.clientId) ? [...named, { value: 'none', label: 'No client' }] : named;
+  }, [scope, v]);
+
+  const people = useMemo<ComboOption[]>(() => {
+    const ids = new Set<string>();
+    for (const t of scope) {
+      for (const s of t.steps) if (s.userId) ids.add(s.userId);
+      for (const h of t.helperIds) ids.add(h);
+    }
+    ids.delete(v.me);
+    const others = sortBy(
+      [...ids].map((id) => v.person(id)).filter((p): p is NonNullable<typeof p> => !!p),
+      (p) => p.name,
+    ).map((p): ComboOption => ({ value: p.id, label: p.name, sub: p.title, tone: p.tone, avatar: true }));
+    return [{ value: 'me', label: 'Me' }, { value: 'none', label: 'Nobody yet', sub: 'Someone’s turn, and nobody to do it' }, ...others];
+  }, [scope, v]);
+
+  const boards = useMemo<ComboOption[]>(() => visibleBoards(v).map((b) => ({ value: b.id, label: b.name, dot: b.color })), [v]);
+  const types = useMemo<ComboOption[]>(() => sortBy(uniq(scope.map((t) => t.type)), (x) => x.toLowerCase()).map((x) => ({ value: x, label: x })), [scope]);
+  const owner = q.get('owner');
+  const chosenType = types.find((o) => o.value.toLowerCase() === query.type.toLowerCase())?.value ?? null;
+  const active = q.activeCount(['view']);
+
+  return (
+    <Toolbar>
+      {has('q') ? <SearchInput value={q.get('q')} onChange={(text) => q.set({ q: text })} placeholder="Search tasks" className="w-[196px]" /> : null}
+      <MonthPicker value={query.month} onChange={(m) => q.set({ month: m === v.month ? null : m })} />
+      {has('client') ? <Combobox variant="chip" label="Client" options={clients} value={query.client || null} onChange={(x) => q.set({ client: x })} clearable searchable /> : null}
+      {has('owner') ? <Combobox variant="chip" label="Person" options={people} value={owner === v.me ? 'me' : owner || null} onChange={(x) => q.set({ owner: x })} clearable searchable /> : null}
+      {showBoard ? <Combobox variant="chip" label="Board" options={boards} value={query.boardId} onChange={(x) => q.set({ board: x })} clearable /> : null}
+      {has('type') ? <Combobox variant="chip" label="Type" options={types} value={chosenType} onChange={(x) => q.set({ type: x })} clearable /> : null}
+      {has('origin') ? <Combobox variant="chip" label="Source" options={ORIGINS.map((o) => ({ value: o, label: ORIGIN_LABEL[o] }))} value={query.origin || null} onChange={(x) => q.set({ origin: x })} clearable /> : null}
+      {has('state') ? <Combobox variant="chip" label="State" options={STATES.map((s) => ({ value: s, label: STATE_LABEL[s] }))} value={query.state || null} onChange={(x) => q.set({ state: x })} clearable /> : null}
+      {active > 0 ? (
+        <LinkButton tone="muted" onClick={() => q.clear(['view'])}>
+          Clear filters
+        </LinkButton>
+      ) : null}
+      <Spacer />
+      {/* One group, so the switch, the saved view and the export wrap to the next line together and stay at the far end. */}
+      {end ? <div className="ml-auto flex flex-none items-center gap-2">{end}</div> : null}
+    </Toolbar>
+  );
+}
+
+/** True when anything but the month narrows the list. */
+export function isNarrowed(params: URLSearchParams): boolean {
+  return FILTER_KEYS.some((k) => k !== 'month' && (params.get(k) ?? '') !== '');
+}
+
+// ---------------------------------------------------------------- the month's book
+
+function Figure({ label, value, state, current, onPick, bad, hint }: { label: string; value: number; state: TaskState | ''; current: TaskState | ''; onPick: (s: TaskState | '') => void; bad?: boolean; hint?: string }) {
+  const on = current === state && state !== '';
+  return (
+    <button
+      type="button"
+      title={hint}
+      aria-pressed={on}
+      onClick={() => onPick(on ? '' : state)}
+      className={cn('ui-press flex min-w-[92px] flex-col items-start rounded-ctl border px-3 py-1.5 text-left transition-colors', on ? 'border-ink bg-bg' : 'border-line bg-white hover:bg-bg')}
+    >
+      <span className="text-xs whitespace-nowrap text-ink3">{label}</span>
+      <span className={cn('num text-lg leading-tight font-semibold', bad && value > 0 && 'text-action-ink')}>{value}</span>
+    </button>
+  );
+}
+
+/**
+ * What the month owes and what became of it, counted from the rows below it:
+ *   planned = delivered + open + dropped + not created yet
+ * and, beside it and never inside it, what was carried in from earlier months. The sentence
+ * under the figures is there only when it says more than they do.
+ */
+export function MonthSummary({ data, pending, plansLink }: { data: MonthRows; pending: NotCreatedLine[]; plansLink?: boolean }) {
+  const q = useQuery();
+  const { book, carry, month, phase } = data;
+  const waitingToCreate = pending.reduce((n, p) => n + p.count, 0);
+  const planned = book.planned + waitingToCreate;
+  const pick = (s: TaskState | '') => q.set({ state: s || null });
+  const name = fmtMonth(month);
+  const next = fmtMonth(addMonths(month, 1));
+
+  // The figures say the month; the words are for what a figure cannot: how a past month ended,
+  // what was delivered after it, what is promised but not a task yet, and what became of carried work.
+  const ownAdds = phase === 'past' || book.doneLate > 0 || waitingToCreate > 0;
+  const own = ownAdds
+    ? `${name} ${phase === 'past' ? 'ended with' : 'has'} ${planned} planned${phase === 'current' ? ' so far' : ''}: ` +
+      [
+        `${book.delivered} delivered${book.doneLate ? ` (${book.doneLate} of them after the month ended)` : ''}`,
+        `${book.open} ${phase === 'past' ? 'still open today' : 'open'}`,
+        `${book.dropped} dropped`,
+        waitingToCreate ? `${waitingToCreate} not created as tasks yet` : '',
+      ]
+        .filter(Boolean)
+        .join(', ') +
+      '.'
+    : '';
+  const carriedWords =
+    carry.total === 0
+      ? ''
+      : phase === 'future'
+        ? `${carry.total} open ${carry.total === 1 ? 'task' : 'tasks'} from earlier months will carry in unless finished first.`
+        : `Carried in from earlier months: ${carry.total}. ${carry.cleared} cleared in ${monthName(month)}, ${carry.dropped} dropped, ${carry.stillOpen} still open${phase === 'past' ? ' when it ended' : ''}.`;
+  const carriedOut = phase === 'past' ? `${data.carriedOut} of ${monthName(month)}’s own ${data.carriedOut === 1 ? 'was' : 'were'} still open when ${next} began.` : '';
+  const words = [own, carriedWords, carriedOut].filter(Boolean).join(' ');
+
+  return (
+    <section aria-label="Month summary" className="flex flex-col gap-2.5 rounded-card border border-line bg-white px-[18px] py-3.5 shadow-card">
+      <div className="flex flex-wrap items-stretch gap-2">
+        <Figure label="Planned" value={planned} state="" current={data.query.state} onPick={pick} hint="Everything promised for the month" />
+        <Figure label="Delivered" value={book.delivered} state="done" current={data.query.state} onPick={pick} />
+        <Figure label="Open" value={book.open} state="open" current={data.query.state} onPick={pick} />
+        <Figure label="Late" value={data.lateNow} state="late" current={data.query.state} onPick={pick} bad hint="Open and past its due date" />
+        <Figure label="With the client" value={data.waiting} state="waiting" current={data.query.state} onPick={pick} />
+        <Figure label="Unassigned" value={data.unassigned} state="unassigned" current={data.query.state} onPick={pick} bad />
+        <Figure label="Dropped" value={book.dropped} state="dropped" current={data.query.state} onPick={pick} />
+        <span aria-hidden="true" className="mx-1 w-px self-stretch bg-line" />
+        <Figure label="Carried in" value={carry.total} state="carried" current={data.query.state} onPick={pick} hint="Earlier months’ work that was still open when this month began" />
+      </div>
+      {words ? <p className="text-sm text-ink2">{words}</p> : null}
+      {pending.length ? (
+        <p className="text-sm text-ink2">
+          <b className="font-semibold text-ink">Not created yet:</b>{' '}
+          {pending
+            .slice(0, 6)
+            .map((p) => `${p.client} · ${p.line} × ${p.count}`)
+            .join('; ')}
+          {pending.length > 6 ? `; and ${pending.length - 6} more lines` : ''}.{' '}
+          {plansLink ? (
+            <Link to={`/clients/plans?month=${month}`} className={linkClass({ tone: 'ink' })}>
+              Open the plans
+            </Link>
+          ) : null}
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+/** Words for what a carried task did during the month on show, and where it is now. */
+export function fateWords(v: View, row: TaskRow, month: MonthKey): string {
+  const c = row.carry;
+  if (!c) return '';
+  const now = row.task.cancelledAt ? 'dropped since' : row.task.completedAt ? 'finished since' : `now in ${v.stage(row.task.stageId)?.name ?? 'its stage'}`;
+  if (c.fate === 'cleared') return `Cleared in ${monthName(month)}`;
+  if (c.fate === 'dropped') return `Dropped in ${monthName(month)}`;
+  if (row.task.completedAt || row.task.cancelledAt) return `Still open when ${monthName(month)} ended · ${now}`;
+  return c.daysLate > 0 ? `Still open · ${c.daysLate} ${c.daysLate === 1 ? 'day' : 'days'} late` : 'Still open';
+}
