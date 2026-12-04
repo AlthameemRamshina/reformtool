@@ -5,14 +5,15 @@
  * person holds; each page checks again for itself, and every action checks a third time.
  */
 import { lazy, Suspense } from 'react';
-import { BookOpen, Building2, CalendarClock, History, KanbanSquare, ListTree, ShieldCheck, type LucideIcon } from 'lucide-react';
+import { BookOpen, Building2, CalendarClock, History, KanbanSquare, ListTree, ShieldCheck, Users, type LucideIcon } from 'lucide-react';
 import { Link, Navigate, Route, Routes, useLocation } from 'react-router-dom';
-import { useView, type View } from '@/data';
+import { isLive, useView, type View } from '@/data';
 import type { PermissionKey } from '@/domain/permissions';
 import { cn } from '@/lib/util';
 import { EmptyState, Icon, NoAccess, PageHeader, Spinner } from '@/ui';
 
 const Workspace = lazy(() => import('./Workspace'));
+const People = lazy(() => import('./People'));
 const Roles = lazy(() => import('./Roles'));
 const Boards = lazy(() => import('./Boards'));
 const Catalogue = lazy(() => import('./Catalogue'));
@@ -30,7 +31,8 @@ export interface SettingsPage {
 
 export const SETTINGS_PAGES: SettingsPage[] = [
   { path: 'workspace', label: 'Workspace', hint: 'Name, brand, currencies, billing', icon: Building2, permission: 'settings.workspace' },
-  { path: 'roles', label: 'People and roles', hint: 'Who can see and do what', icon: ShieldCheck, permission: 'settings.roles' },
+  { path: 'people', label: 'People and access', hint: 'Add or remove people, and what each can do', icon: Users, permission: 'settings.roles' },
+  { path: 'roles', label: 'Roles', hint: 'Presets of permissions people share', icon: ShieldCheck, permission: 'settings.roles' },
   { path: 'boards', label: 'Boards and stages', hint: 'Each team’s board and its steps', icon: KanbanSquare, permission: 'settings.boards' },
   { path: 'catalogue', label: 'Services and packages', hint: 'What is sold, and plan templates', icon: BookOpen, permission: 'settings.catalogue' },
   { path: 'leads', label: 'Lead pipeline and lists', hint: 'Stages, sources, reasons, categories', icon: ListTree, permission: 'settings.catalogue' },
@@ -39,7 +41,8 @@ export const SETTINGS_PAGES: SettingsPage[] = [
 ];
 
 export function settingsPagesFor(v: View): SettingsPage[] {
-  return SETTINGS_PAGES.filter((p) => v.can(p.permission));
+  // With a database behind the app, a page whose tables are not in it yet is left out.
+  return SETTINGS_PAGES.filter((p) => v.can(p.permission) && isLive(`/settings/${p.path}`));
 }
 
 function Guarded({ page, children }: { page: SettingsPage; children: React.ReactNode }) {
@@ -102,6 +105,7 @@ export default function Settings() {
           <Routes>
             <Route index element={<Navigate to={`/settings/${pages[0].path}`} replace />} />
             <Route path="workspace" element={<Guarded page={page('workspace')}><Workspace /></Guarded>} />
+            <Route path="people" element={<Guarded page={page('people')}><People /></Guarded>} />
             <Route path="roles" element={<Guarded page={page('roles')}><Roles /></Guarded>} />
             <Route path="boards" element={<Guarded page={page('boards')}><Boards /></Guarded>} />
             <Route path="catalogue" element={<Guarded page={page('catalogue')}><Catalogue /></Guarded>} />

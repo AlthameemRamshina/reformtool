@@ -1,0 +1,362 @@
+#!/usr/bin/env node
+// The workspace in the database: load the starting rows, give people sign-ins, set a
+// password, and check that the database shows each person what the app would.
+//
+//   scripts/with-env.sh node scripts/workspace.mjs seed
+//   scripts/with-env.sh node scripts/workspace.mjs people
+//   scripts/with-env.sh node scripts/workspace.mjs password <email>
+//   scripts/with-env.sh node scripts/workspace.mjs email <from> <to>
+//   scripts/with-env.sh node scripts/workspace.mjs check
+//
+// It works with the project's own Supabase login from .env.local (through with-env.sh) and
+// talks to nothing else. No key or password is printed or written anywhere; a password is
+// typed at the prompt and goes straight to Supabase.
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const APP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const REF = process.env.SUPABASE_PROJECT_REF;
+const TOKEN = process.env.SUPABASE_ACCESS_TOKEN;
+const URL_ = (process.env.VITE_SUPABASE_URL ?? '').replace(/\/+$/, '');
+const PUBLIC_KEY = process.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+
+class Stop extends Error {}
+const stop = (message) => {
+  throw new Stop(message);
+};
+
+function need() {
+  const gaps = Object.entries({ SUPABASE_PROJECT_REF: REF, SUPABASE_ACCESS_TOKEN: TOKEN, VITE_SUPABASE_URL: URL_, VITE_SUPABASE_PUBLISHABLE_KEY: PUBLIC_KEY })
+    .filter(([, v]) => !v)
+    .map(([k]) => k);
+  if (gaps.length) stop(`Fill in ${gaps.join(', ')} in .env.local first, and run this through scripts/with-env.sh.`);
+  if (!URL_.includes(REF)) stop('VITE_SUPABASE_URL and SUPABASE_PROJECT_REF name different projects. Check .env.local.');
+}
+
+// ---------------------------------------------------------------- the database, as its owner
+
+/** Run SQL in the project's database, past its rules. Only this script does that. */
+export async function sql(query, parameters) {
+  const res = await fetch(`https://api.supabase.com/v1/projects/${REF}/database/query`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(parameters ? { query, parameters } : { query }),
+  });
+  const text = await res.text();
+  if (!res.ok) {
+    let message = text;
+    try {
+      message = JSON.parse(text).message ?? text;
+    } catch {
+      /* not JSON */
+    }
+    throw new Error(`The database refused (${res.status}): ${String(message).slice(0, 400)}`);
+  }
+  return text ? JSON.parse(text) : [];
+}
+
+let secret = null;
+/** The project's admin key, fetched when needed and kept in memory only. */
+async function adminKey() {
+  if (secret) return secret;
+  const res = await fetch(`https://api.supabase.com/v1/projects/${REF}/api-keys?reveal=true`, { headers: { Authorization: `Bearer ${TOKEN}` } });
+  if (!res.ok) throw new Error(`Could not read the project's keys (${res.status}).`);
+  const keys = await res.json();
+  const pick = keys.find((k) => k.name === 'service_role' && typeof k.api_key === 'string') ?? keys.find((k) => k.type === 'secret' && typeof k.api_key === 'string' && !k.api_key.includes('·'));
+  if (!pick) throw new Error('The project has no admin key this script can use.');
+  secret = pick.api_key;
+  return secret;
+}
+
+/** Supabase's own sign-in service, as the project's admin. */
+async function auth(method, route, body) {
+  const key = await adminKey();
+  const res = await fetch(`${URL_}/auth/v1${route}`, { method, headers: { apikey: key, Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+  const text = await res.text();
+  let json = null;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch {
+    /* not JSON */
+  }
+  return { ok: res.ok, status: res.status, json };
+}
+
+const authError = (r) => r.json?.msg ?? r.json?.message ?? r.json?.error_description ?? `status ${r.status}`;
+
+/** The app's own code, run here in Node through Vite (so `@/…` and the rest resolve as they do in the app). */
+async function app() {
+  const { createServer } = await import('vite');
+  const server = await createServer({ root: APP, configFile: path.join(APP, 'vite.config.ts'), logLevel: 'error', appType: 'custom', server: { middlewareMode: true, hmr: false, watch: null }, optimizeDeps: { noDiscovery: true, include: [] } });
+  try {
+    return await server.ssrLoadModule('/src/data/remote/starting.ts');
+  } finally {
+    await server.close();
+  }
+}
+
+// ---------------------------------------------------------------- sign-ins
+
+/** Give a person a sign-in with no password yet. The database ties it to them by its email. */
+async function createSignIn(email) {
+  const made = await auth('POST', '/admin/users', { email, email_confirm: true });
+  if (!made.ok && !/already (been )?registered|email_exists/i.test(`${made.json?.error_code ?? ''} ${authError(made)}`)) throw new Error(`Could not create the sign-in for ${email}: ${authError(made)}`);
+  // Belt and braces: tie any sign-in to the person with the same email, whichever was made first.
+  await sql(`update app.users u set auth_id = a.id from auth.users a where u.auth_id is null and lower(a.email) = u.email`);
+  const [row] = await sql(`select auth_id from app.users where email = lower($1)`, [email]);
+  if (!row?.auth_id) throw new Error(`The sign-in for ${email} was made but could not be tied to the person.`);
+  return row.auth_id;
+}
+
+async function signInsForEveryone() {
+  const missing = await sql(`select u.email, u.data->>'name' as name from app.users u where u.auth_id is null and exists (select 1 from app.members m where m.user_id = u.id) order by u.seq`);
+  for (const p of missing) {
+    await createSignIn(p.email);
+    console.log(`  sign-in made for ${p.name} <${p.email}>`);
+  }
+  return missing.length;
+}
+
+// ---------------------------------------------------------------- seed
+
+async function seed() {
+  const [{ n }] = await sql(`select count(*)::int as n from app.tenants`);
+  if (n > 0) {
+    const [t] = await sql(`select data->>'name' as name from app.tenants order by seq limit 1`);
+    console.log(`The database already holds a workspace (${t.name}). Its rows were left exactly as they are.`);
+  } else {
+    const { startingRows, seedStatement } = await app();
+    const start = startingRows();
+    // One statement, so it all goes in or none of it does.
+    const { query, doc } = seedStatement(start.tables);
+    const [counts] = await sql(query, [JSON.stringify(doc)]);
+    console.log(`${start.tenant.name} is in the database, owned by ${start.owner.name}:`);
+    console.log(
+      '  ' +
+        Object.entries(counts)
+          .filter(([, v]) => v > 0)
+          .map(([k, v]) => `${v} ${k.replace(/_/g, ' ')}`)
+          .join(', '),
+    );
+  }
+  const made = await signInsForEveryone();
+  console.log(made ? `${made} sign-in${made === 1 ? '' : 's'} made. None has a password yet: set one with "password <email>".` : 'Everyone already has a sign-in.');
+}
+
+// ---------------------------------------------------------------- people
+
+async function people() {
+  const rows = await sql(`
+    select u.data->>'name' as name, r.data->>'name' as role, m.status, u.email,
+           a.id is not null as sign_in, coalesce(a.encrypted_password, '') <> '' as password, a.last_sign_in_at
+      from app.users u
+      join app.members m on m.user_id = u.id
+      join app.roles r on r.tenant_id = m.tenant_id and r.id = m.role_id
+      left join auth.users a on a.id = u.auth_id
+     order by (r.data->>'position')::int, u.seq`);
+  if (!rows.length) return console.log('Nobody is in the database yet. Run "seed" first.');
+  const w = (k) => Math.max(k.length, ...rows.map((r) => String(r[k] ?? '').length));
+  const cols = ['name', 'role', 'email'];
+  console.log(cols.map((c) => c.toUpperCase().padEnd(w(c))).join('  ') + '  CAN SIGN IN');
+  for (const r of rows) {
+    const state = r.status !== 'active' && r.status !== 'invited' ? 'switched off' : !r.sign_in ? 'no sign-in yet' : !r.password ? 'no password yet' : r.last_sign_in_at ? `yes, last on ${String(r.last_sign_in_at).slice(0, 10)}` : 'yes, never has';
+    console.log(cols.map((c) => String(r[c] ?? '').padEnd(w(c))).join('  ') + '  ' + state);
+  }
+}
+
+// ---------------------------------------------------------------- password
+
+/** Read a line from the terminal without showing it. */
+function hidden(prompt) {
+  return new Promise((resolve, reject) => {
+    const { stdin, stdout } = process;
+    stdout.write(prompt);
+    stdin.setRawMode(true);
+    stdin.resume();
+    stdin.setEncoding('utf8');
+    let value = '';
+    const done = (fn, arg) => {
+      stdin.setRawMode(false);
+      stdin.pause();
+      stdin.removeListener('data', onData);
+      stdout.write('\n');
+      fn(arg);
+    };
+    const onData = (chunk) => {
+      for (const ch of chunk) {
+        if (ch === '\r' || ch === '\n') return done(resolve, value);
+        if (ch === '\u0003') return done(reject, new Stop('Cancelled. Nothing was changed.'));
+        if (ch === '\u007f' || ch === '\b') value = value.slice(0, -1);
+        else if (ch >= ' ') value += ch;
+      }
+    };
+    stdin.on('data', onData);
+  });
+}
+
+async function password(email) {
+  if (!email) stop('Whose? Give their sign-in email: password <email>');
+  if (!process.stdin.isTTY) stop('Run this in a terminal of your own: the password is typed there and goes nowhere else.');
+  const [person] = await sql(`select u.auth_id, u.data->>'name' as name, (select m.status from app.members m where m.user_id = u.id limit 1) as status from app.users u where u.email = lower($1)`, [email]);
+  if (!person) stop(`Nobody in the workspace signs in with ${email}. Add them in Settings → People and access first, or run "people" to see the emails.`);
+  if (person.status === 'deactivated') stop(`${person.name} has been switched off in the workspace. Switch them back on in Settings → People and access first.`);
+  const id = person.auth_id ?? (await createSignIn(email));
+  const first = await hidden(`New password for ${person.name} (at least 10 characters): `);
+  if (first.length < 10) stop('That is shorter than 10 characters. Nothing was changed.');
+  const again = await hidden('The same again: ');
+  if (first !== again) stop('The two did not match. Nothing was changed.');
+  const res = await auth('PUT', `/admin/users/${id}`, { password: first });
+  if (!res.ok) stop(`Supabase did not take that password: ${authError(res)}`);
+  console.log(`${person.name} can now sign in with ${email} and that password. They can change it from the menu under their name.`);
+}
+
+// ---------------------------------------------------------------- email
+
+async function email(from, to) {
+  if (!from || !to) stop('Give both: email <the one they have now> <the one they should have>');
+  to = to.trim().toLowerCase();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(to)) stop(`${to} does not look like an email address.`);
+  const [person] = await sql(`select u.id, u.auth_id, u.data->>'name' as name from app.users u where u.email = lower($1)`, [from]);
+  if (!person) stop(`Nobody in the workspace signs in with ${from}. Run "people" to see the emails.`);
+  const [taken] = await sql(`select 1 as x from app.users where email = $1 union all select 1 from auth.users where lower(email) = $1 limit 1`, [to]);
+  if (taken) stop(`${to} is already somebody's sign-in.`);
+  if (person.auth_id) {
+    const res = await auth('PUT', `/admin/users/${person.auth_id}`, { email: to, email_confirm: true });
+    if (!res.ok) stop(`Supabase did not take that address: ${authError(res)}`);
+  }
+  await sql(`update app.users set data = data || jsonb_build_object('email', $2::text) where id = $1`, [person.id, to]);
+  console.log(`${person.name} now signs in with ${to}. Their password is unchanged.`);
+}
+
+// ---------------------------------------------------------------- check
+
+/** A signed-in session for one person, made by the project's admin without their password. Used only to check the rules. */
+export async function sessionFor(address) {
+  const link = await auth('POST', '/admin/generate_link', { type: 'magiclink', email: address });
+  if (!link.ok || !link.json?.hashed_token) throw new Error(`Could not make a test sign-in for ${address}: ${authError(link)}`);
+  const res = await fetch(`${URL_}/auth/v1/verify`, { method: 'POST', headers: { apikey: PUBLIC_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'magiclink', token_hash: link.json.hashed_token }) });
+  const json = await res.json().catch(() => null);
+  if (!res.ok || !json?.access_token) throw new Error(res.status === 429 ? 'Supabase is limiting sign-ins from here for a few minutes. Wait five minutes and run the check again.' : `The test sign-in for ${address} was not accepted (${res.status}).`);
+  return json;
+}
+
+/** End every session of the person a token belongs to. */
+export async function endSessions(token) {
+  await fetch(`${URL_}/auth/v1/logout?scope=global`, { method: 'POST', headers: { apikey: PUBLIC_KEY, Authorization: `Bearer ${token}` } }).catch(() => {});
+}
+
+/** Call one of the database's two functions the way the app does: over the public API, as whoever the token says. */
+async function rpc(fn, args, token) {
+  const res = await fetch(`${URL_}/rest/v1/rpc/${fn}`, { method: 'POST', headers: { apikey: PUBLIC_KEY, Authorization: `Bearer ${token ?? PUBLIC_KEY}`, 'Content-Type': 'application/json' }, body: JSON.stringify(args) });
+  const json = await res.json().catch(() => null);
+  return { ok: res.ok, status: res.status, json };
+}
+
+async function check() {
+  let failed = 0;
+  const say = (ok, line) => {
+    if (!ok) failed++;
+    console.log(`${ok ? '  ok ' : ' FAIL'}  ${line}`);
+  };
+  const { compare, TABLES } = await app();
+
+  console.log('Somebody who has not signed in');
+  const anonPull = await rpc('pull', {});
+  say(!anonPull.ok && anonPull.status !== 200, `is refused the workspace (${anonPull.status})`);
+  const anonPush = await rpc('push', { changes: [] });
+  say(!anonPush.ok, `is refused a change (${anonPush.status})`);
+  for (const t of ['tasks', 'members', 'clients']) {
+    const direct = await fetch(`${URL_}/rest/v1/${t}?select=*&limit=1`, { headers: { apikey: PUBLIC_KEY, Authorization: `Bearer ${PUBLIC_KEY}` } });
+    const inApp = await fetch(`${URL_}/rest/v1/${t}?select=*&limit=1`, { headers: { apikey: PUBLIC_KEY, Authorization: `Bearer ${PUBLIC_KEY}`, 'Accept-Profile': 'app' } });
+    say(!direct.ok && !inApp.ok, `cannot read the ${t} table directly (${direct.status}, ${inApp.status})`);
+  }
+
+  // Every row the database holds, read past its rules: what each person's share is measured against.
+  const everything = {};
+  for (const { name } of TABLES) {
+    const [row] = await sql(`select coalesce(jsonb_agg(data order by seq), '[]'::jsonb) as rows from app.${name}`);
+    everything[name] = row.rows;
+  }
+  const seats = await sql(`select u.id, u.email, u.data->>'name' as name, m.tenant_id, r.data->>'name' as role from app.users u join app.members m on m.user_id = u.id and m.status = 'active' join app.roles r on r.tenant_id = m.tenant_id and r.id = m.role_id where u.auth_id is not null order by (r.data->>'position')::int, u.seq`);
+  if (!seats.length) stop('Nobody has a sign-in yet. Run "seed" first.');
+
+  console.log(`\nEach of the ${seats.length} people, signed in, against what the app's own rules would show them`);
+  let writer = null;
+  for (const p of seats) {
+    const session = await sessionFor(p.email);
+    try {
+      const pulled = await rpc('pull', {}, session.access_token);
+      if (!pulled.ok) {
+        say(false, `${p.name} (${p.role}): the workspace did not load (${pulled.status} ${pulled.json?.message ?? ''})`);
+        continue;
+      }
+      const res = compare(everything, pulled.json, p.id, p.tenant_id);
+      const c = res.counts;
+      say(pulled.json.me === p.id && res.differences.length === 0, `${p.name} (${p.role}): ${c.tasks} tasks, ${c.clients} clients, ${c.boards} boards, ${c.members} people, ${c.savedViews} views${res.differences.length ? `\n         ${res.differences.join('\n         ')}` : ''}`);
+      if (!writer && p.role !== 'Founder' && pulled.json.tables.tasks?.some((t) => t.data.title)) writer = { p, pulled: pulled.json };
+    } finally {
+      await endSessions(session.access_token);
+    }
+  }
+
+  if (writer) {
+    const { p, pulled } = writer;
+    console.log(`\nChanges, as ${p.name} (${p.role})`);
+    const session = await sessionFor(p.email);
+    const token = session.access_token;
+    const id = `tc_check_${Date.now().toString(36)}`;
+    try {
+      const task = pulled.tables.tasks.find((t) => t.data.title);
+      const comment = { id, tenantId: p.tenant_id, taskId: task.id, authorId: p.id, body: 'A check that saving works. This comment removes itself.', at: new Date().toISOString(), mentions: [] };
+      const saved = await rpc('push', { changes: [{ t: 'taskComments', op: 'put', tenant: p.tenant_id, id, data: comment }] }, token);
+      const [there] = await sql(`select count(*)::int as n from app.task_comments where id = $1`, [id]);
+      say(saved.ok && there.n === 1, `a comment on a task they can see is saved (${saved.status}${saved.ok ? '' : ` ${saved.json?.message ?? ''}`})`);
+
+      const asOther = await rpc('push', { changes: [{ t: 'taskComments', op: 'put', tenant: p.tenant_id, id: `${id}_x`, data: { ...comment, id: `${id}_x`, authorId: 'u_management' } }] }, token);
+      say(!asOther.ok, `a comment in somebody else's name is refused (${asOther.json?.message ?? asOther.status})`);
+
+      const seat = pulled.tables.members.find((m) => m.data.userId === p.id);
+      const more = await rpc('push', { changes: [{ t: 'members', op: 'put', tenant: p.tenant_id, id: seat.id, data: { ...seat.data, custom: { 'settings.roles': true, 'people.salary': true } }, rev: seat.rev }] }, token);
+      say(!more.ok, `giving themselves more access is refused (${more.json?.message ?? more.status})`);
+
+      const elsewhere = await rpc('push', { changes: [{ t: 'boards', op: 'put', tenant: 't_somewhere_else', id: 'b_check', data: { id: 'b_check', tenantId: 't_somewhere_else', name: 'Check' } }] }, token);
+      say(!elsewhere.ok, `a row for another workspace is refused (${elsewhere.json?.message ?? elsewhere.status})`);
+
+      const stale = await rpc('push', { changes: [{ t: 'tasks', op: 'put', tenant: p.tenant_id, id: task.id, data: task.data, rev: task.rev + 7 }] }, token);
+      say(!stale.ok, `a change made from an out-of-date copy is refused (${stale.json?.message ?? stale.status})`);
+    } finally {
+      // Leave no trace of the check: the comment, and the note that it was deleted.
+      await sql(`delete from app.task_comments where id like $1`, [`${id}%`]);
+      await sql(`delete from app.gone where id like $1`, [`${id}%`]);
+      await endSessions(token);
+    }
+    const [left] = await sql(`select (select count(*)::int from app.task_comments where id like $1) as comments, (select count(*)::int from app.boards where id = 'b_check') as boards`, [`${id}%`]);
+    say(left.comments === 0 && left.boards === 0, 'nothing from this check is left in the database');
+  }
+
+  console.log(failed ? `\n${failed} check${failed === 1 ? '' : 's'} failed.` : '\nEverything checked out.');
+  if (failed) process.exitCode = 1;
+}
+
+// ---------------------------------------------------------------- command line
+
+const COMMANDS = { seed, people, password, email, check };
+
+async function main() {
+  const [name, ...args] = process.argv.slice(2);
+  const run = COMMANDS[name];
+  if (!run) {
+    console.log('usage: scripts/with-env.sh node scripts/workspace.mjs <seed | people | password <email> | email <from> <to> | check>');
+    process.exitCode = name ? 2 : 0;
+    return;
+  }
+  need();
+  await run(...args);
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((e) => {
+    console.error(e instanceof Stop ? e.message : `Stopped: ${e?.message ?? e}`);
+    process.exitCode = 1;
+  });
+}

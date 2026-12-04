@@ -10,15 +10,15 @@
  * approving) uses a plain `Ctx` and is recorded with no actor.
  */
 import { buildAccess, type AccessCtx } from '@/domain/access';
-import { can, scopeOf, type PermissionKey, type Scope } from '@/domain/permissions';
+import { can, scopeOf, withCustom, type PermissionKey, type Scope } from '@/domain/permissions';
 import type { WorkCalendar } from '@/domain/plans';
-import { RepoError, type AuditEntry, type ID, type ISODate, type Member, type MonthKey, type Notification, type Session, type Stage, type StageKind, type TableName, type Tables, type Tenant, type Tone, type TS, type User } from '@/domain/types';
+import { RepoError, type AuditEntry, type ID, type ISODate, type Member, type MonthKey, type Notification, type Role, type Session, type Stage, type StageKind, type TableName, type Tables, type Tenant, type Tone, type TS, type User } from '@/domain/types';
 import { dateOfTs, monthKey } from '@/lib/dates';
 import { newId } from '@/lib/util';
 import { now as clockNow } from './clock';
 import { calendarOf, defaultShift, shiftFor, stageIndex } from './derive';
 import { resolveSession } from './session';
-import { transact, type Tx } from './store';
+import { takeSaving, transact, type Tx } from './store';
 
 export type TenantTable = Exclude<TableName, 'tenants' | 'users'>;
 type RowOf<K extends TableName> = Tables[K][number];
@@ -169,6 +169,11 @@ export class Ctx {
     if (!userId) return undefined;
     return this.tx.t.members.find((m) => m.tenantId === this.tenantId && m.userId === userId);
   }
+  /** What a member actually holds: their role with their own permissions laid over it. Use this, not the stored role, to ask what someone else may do. */
+  accessOf(m: Member): Role | undefined {
+    const r = this.find('roles', m.roleId);
+    return r ? withCustom(r, m.custom) : undefined;
+  }
   /** A person who can be given work: an active member of this tenant. */
   needPerson(userId: ID | null | undefined, what = 'person'): void {
     if (userId == null) return;
@@ -192,6 +197,12 @@ export class Ctx {
     const found = this.tx.t.users.find((u) => u.email.toLowerCase() === email.toLowerCase());
     if (found) return found;
     return this.tx.insert('users', { id: newId('u'), email, name, tone, createdAt: this.now });
+  }
+  /** Forget an account that holds no seat in any workspace. One that does, or that runs the platform, is left as it is. */
+  forgetUser(userId: ID): void {
+    const u = this.tx.t.users.find((x) => x.id === userId);
+    if (!u || u.platformAdmin || this.tx.t.members.some((m) => m.userId === userId)) return;
+    this.tx.remove('users', userId);
   }
   /** Rename a member of this tenant. */
   renameUser(userId: ID, name: string): void {
@@ -277,11 +288,17 @@ export class UserCtx extends Ctx {
 /** Run a change as the signed-in person. Rejects with a `RepoError` and saves nothing if it is refused. */
 export function act<T>(fn: (c: UserCtx) => T): Promise<T> {
   return new Promise<T>((resolve, reject) => {
+    let out: T;
     try {
-      resolve(actSync(fn));
+      out = actSync(fn);
     } catch (e) {
       reject(e);
+      return;
     }
+    // When the data lives in a database, the change is done once the database has taken it.
+    const saving = takeSaving();
+    if (saving) saving.then(() => resolve(out), reject);
+    else resolve(out);
   });
 }
 

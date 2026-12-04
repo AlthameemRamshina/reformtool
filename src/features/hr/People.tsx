@@ -9,7 +9,7 @@
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Download, UserPlus } from 'lucide-react';
-import { useAct, useNow, useView, type View } from '@/data';
+import { isRemote, useAct, useNow, useView, type View } from '@/data';
 import { invitePerson } from '@/data/actions';
 import { canSeeRecord } from '@/domain/access';
 import { adminBeyond } from '@/domain/permissions';
@@ -241,7 +241,11 @@ export function People() {
 
 // ---------------------------------------------------------------- adding a person
 
-function InviteDialog({ onClose }: { onClose: () => void }) {
+/**
+ * Add a person: used here and from Settings → People and access. `onAdded` says where to go
+ * once they are in; without it the new person's record is opened.
+ */
+export function InviteDialog({ onClose, onAdded }: { onClose: () => void; onAdded?: (userId: ID) => void }) {
   const v = useView();
   const run = useAct();
   const navigate = useNavigate();
@@ -260,14 +264,20 @@ function InviteDialog({ onClose }: { onClose: () => void }) {
   const [employment, setEmployment] = useState<Employment>('full_time');
   const [tried, setTried] = useState(false);
 
+  // Someone already here is caught as the address is typed, in the words the action would refuse with.
+  const known = v.users.find((u) => u.email.toLowerCase() === email.trim().toLowerCase());
+  const seat = known ? v.member(known.id) : undefined;
+  const taken = seat ? (seat.status === 'deactivated' ? `${known!.name} was here before. Reactivate them instead.` : `${known!.name} is already in this workspace.`) : '';
+  const role = v.role(roleId);
+
   const missing = {
     name: !name.trim() ? 'Enter the person’s name.' : '',
-    email: !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) ? 'Enter a valid email address.' : '',
+    email: !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) ? 'Enter a valid email address.' : taken,
     role: !roleId ? 'Choose a role.' : '',
     title: !title.trim() ? 'Enter the job title.' : '',
     joinedOn: !joinedOn ? 'Choose the joining date.' : '',
   };
-  const err = (k: keyof typeof missing) => (tried && missing[k] ? missing[k] : undefined);
+  const err = (k: keyof typeof missing) => ((tried || (k === 'email' && taken)) && missing[k] ? missing[k] : undefined);
 
   const submit = async () => {
     setTried(true);
@@ -277,6 +287,7 @@ function InviteDialog({ onClose }: { onClose: () => void }) {
       (r) => `${r.user.name} is invited. The invitation is accepted the first time they sign in.`,
     );
     if (res) {
+      if (onAdded) return onAdded(res.user.id);
       onClose();
       navigate(`/hr/people/${res.user.id}`);
     }
@@ -287,7 +298,11 @@ function InviteDialog({ onClose }: { onClose: () => void }) {
       open
       onOpenChange={(o) => !o && onClose()}
       title="Add a person"
-      description="They get a seat as invited. It becomes active the first time they sign in with this email."
+      description={
+        isRemote()
+          ? 'They get a seat as invited. It becomes active the first time they sign in with this email. Their first password is set for them by whoever looks after the workspace’s accounts; nothing is emailed.'
+          : 'They get a seat as invited. It becomes active the first time they sign in with this email.'
+      }
       size="lg"
       onSubmit={submit}
       footer={
@@ -308,7 +323,7 @@ function InviteDialog({ onClose }: { onClose: () => void }) {
         <Field label="Work email" required error={err('email')}>
           <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@agency.com" />
         </Field>
-        <Field label="Role" required error={err('role')} hint={owner ? 'The role decides what they can see and do.' : 'Only an owner can make someone an owner, so that role is not offered.'}>
+        <Field label="Role" required error={err('role')} hint={role?.description || (owner ? 'The role decides what they can see and do. Everyone in a role shares what it allows.' : 'Only an owner can make someone an owner, so that role is not offered.')}>
           <Select value={roleId} onChange={setRoleId} placeholder="Choose a role" options={roles.map((r) => ({ value: r.id, label: r.name }))} />
         </Field>
         <Field label="Job title" required error={err('title')}>

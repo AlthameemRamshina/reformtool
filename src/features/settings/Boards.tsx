@@ -1,20 +1,23 @@
 /**
- * Boards and stages: each team's board and the steps a task takes across it.
+ * Boards and stages: each team's board, who is on it, and the steps a task takes across it.
  *
- * A board's stages decide whose turn a task is, so the rules that keep a board workable are
- * written out on the page, and each control that a rule stops says so before it is clicked.
+ * A board's stages decide whose turn a task is, and the people on it decide whose "team's
+ * work" it is. The rules that keep a board workable are written out on the page, and each
+ * control that a rule stops says so before it is clicked. Archiving and deleting are decided
+ * on counts taken across the whole workspace (`boardUsageFor`), not on what the viewer can see.
  */
 import { useMemo, useState } from 'react';
-import { Archive, ArchiveRestore, ArrowRight, Lock, Pencil, Plus, Star, Trash2 } from 'lucide-react';
+import { Archive, ArchiveRestore, ArrowRight, Lock, Pencil, Plus, Star, Trash2, UserMinus, UserPlus } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useAct, useView, type View } from '@/data';
-import { archiveBoard, archiveStage, reorderBoards, reorderStages, saveBoard, saveStage, STAGE_TEMPLATES } from '@/data/actions';
-import type { Board, Stage, StageKind, StepRole } from '@/domain/types';
+import { archiveBoard, archiveStage, boardUsageFor, deleteBoard, reorderBoards, reorderStages, saveBoard, saveStage, setBoardPeople, STAGE_TEMPLATES, type BoardUsage } from '@/data/actions';
+import { scopeOf, withCustom, type Scope } from '@/domain/permissions';
+import type { Board, Member, Stage, StageKind, StepRole } from '@/domain/types';
 import { fmtDuration, plural } from '@/lib/dates';
 import { cn, sortBy } from '@/lib/util';
 import { useQuery } from '@/shell/params';
-import { Banner, BoardChip, Button, Card, Combobox, confirm, Dialog, Dot, DurationInput, EmptyState, Field, Icon, IconButton, Input, linkClass, LinkButton, PageHeader, Pill, Segmented, Select, Switch } from '@/ui';
-import { ColorInput, Explain, HEX6, Section, SortableRows, tintOf } from './common';
+import { Banner, BoardChip, Button, Card, Combobox, confirm, Dialog, Dot, DurationInput, EmptyState, Field, Icon, IconButton, Input, linkClass, LinkButton, PageHeader, Pill, Segmented, Select, Switch, Who } from '@/ui';
+import { Checks, ColorInput, Explain, HEX6, Section, SortableRows, tintOf, type CheckItem } from './common';
 
 // ---------------------------------------------------------------- what the kinds mean
 
@@ -42,16 +45,90 @@ const RULES = [
   'A stage’s kind is fixed once a task has passed through it. Add a new stage instead.',
   'A stage with tasks in it is removed only by moving them to another stage of the same kind, so no task changes state without anyone deciding it.',
   'A board with open tasks, or one a client’s plan still creates work on, cannot be archived.',
+  'A board that has ever held a task, or that a client’s plan or a package names, is archived and never deleted, so no history is left pointing at nothing. Only a board that has held no work can be deleted.',
+  'Who is on a board is changed by someone who manages people, or by someone who runs boards and can see that board’s work themselves.',
 ];
 
-const openOn = (v: View, boardId: string) => v.tasks.filter((t) => t.boardId === boardId && !t.completedAt && !t.cancelledAt).length;
 const sitsIn = (v: View, stageId: string) => v.tasks.filter((t) => t.stageId === stageId && !t.cancelledAt).length;
 const passedThrough = (v: View, stageId: string) => v.tasks.some((t) => t.stageId === stageId || t.steps.some((s) => s.stageId === stageId));
 
-/** A client's current plan still has lines on this board. Counted from the plans this person can see. */
-function inPlans(v: View, boardId: string): boolean {
-  return v.planVersions.some((p) => p.lines.some((l) => l.boardId === boardId && l.count > 0) && !v.planVersions.some((q) => q.clientId === p.clientId && q.effectiveMonth > p.effectiveMonth));
+// ---------------------------------------------------------------- what a board holds
+
+/** A board's counts as far as this person can see: the fallback when the whole-workspace counts cannot be asked for. */
+function seenUsage(v: View, boardId: string): BoardUsage {
+  const tasks = v.tasks.filter((t) => t.boardId === boardId);
+  const naming = v.planVersions.filter((p) => p.lines.some((l) => l.boardId === boardId));
+  const live = v.planVersions.filter((p) => p.lines.some((l) => l.boardId === boardId && l.count > 0) && !v.planVersions.some((q) => q.clientId === p.clientId && q.effectiveMonth > p.effectiveMonth));
+  return {
+    tasks: tasks.length,
+    openTasks: tasks.filter((t) => !t.completedAt && !t.cancelledAt).length,
+    planClients: new Set(naming.map((p) => p.clientId)).size,
+    livePlanClients: new Set(live.map((p) => p.clientId)).size,
+    packages: v.packages.filter((p) => p.lines.some((l) => l.boardId === boardId)).map((p) => p.name),
+    services: v.services.filter((s) => s.boardId === boardId).map((s) => s.name),
+    openings: v.openings.filter((o) => o.boardId === boardId).length,
+    people: v.members.filter((m) => m.status !== 'deactivated' && m.boardIds.includes(boardId)).length,
+  };
 }
+
+/**
+ * What a board holds, counted across the whole workspace and read again whenever the data
+ * changes. `exact` is false only when those counts could not be asked for and the figures are
+ * what this person can see.
+ */
+function useBoardUsage(boardId: string): { usage: BoardUsage; exact: boolean } {
+  const v = useView();
+  return useMemo(() => {
+    const whole = boardUsageFor(boardId);
+    return whole ? { usage: whole, exact: true } : { usage: seenUsage(v, boardId), exact: false };
+  }, [v, boardId]);
+}
+
+/** Why a board cannot be archived, in the action's words. Null when it can. */
+export function archiveBlockOf(board: Board, u: Pick<BoardUsage, 'openTasks' | 'livePlanClients'>): string | null {
+  if (u.openTasks) return `${board.name} still has ${plural(u.openTasks, 'open task')}. Finish or drop them first.`;
+  if (u.livePlanClients) return `A client’s plan still creates work on ${board.name}. Move those lines to another board first.`;
+  return null;
+}
+
+/** Why a board cannot be deleted, in the action's words. Null when it can. */
+export function deleteBlockOf(board: Board, u: Pick<BoardUsage, 'tasks' | 'planClients' | 'packages'>): string | null {
+  if (u.tasks) return `${board.name} has held ${plural(u.tasks, 'task')}, so it cannot be deleted. Archive it instead: its history stays whole.`;
+  if (u.planClients) return `${u.planClients} client${u.planClients === 1 ? '’s plan names' : 's’ plans name'} ${board.name}, so it cannot be deleted. Archive it instead.`;
+  if (u.packages.length) return `${u.packages.length === 1 ? 'The package' : 'The packages'} ${u.packages.join(', ')} ${u.packages.length === 1 ? 'has' : 'have'} lines on ${board.name}. Move those lines to another board first.`;
+  return null;
+}
+
+/** Why an archived board cannot be restored, in the action's words. Null when it can. */
+export function restoreBlockOf(v: View, board: Board): string | null {
+  return v.activeBoards.some((b) => b.id !== board.id && b.name.toLowerCase() === board.name.toLowerCase()) ? `Another board is called ${board.name} now. Rename that one before restoring this.` : null;
+}
+
+// ---------------------------------------------------------------- who is on a board
+
+/** How far a person's sight of tasks reaches: their role, with anything set for them alone laid over it. */
+function taskReach(v: View, m: Member): Scope {
+  const role = v.role(m.roleId);
+  return role ? scopeOf(withCustom(role, m.custom), 'tasks.view') : 'none';
+}
+
+/** What being on a board gives a person, by how far their sight of tasks reaches. */
+const REACH: Record<Scope, string> = {
+  all: 'Sees every board anyway',
+  team: 'Sees all of this board’s work',
+  own: 'Sees only the tasks they are on here',
+  none: 'Their role cannot see tasks',
+};
+
+/** Why this person may not change who is on a board, in the action's words. Null when they may. */
+export function placeBlockOf(v: View, board: Board): string | null {
+  if (v.can('people.manage')) return null;
+  if (v.can('settings.boards') && (v.scope('tasks.view') === 'all' || v.session.member.boardIds.includes(board.id))) return null;
+  return `You can change who is on ${board.name} only if you can see its work yourself.`;
+}
+
+const onBoard = (v: View, boardId: string) => v.members.filter((m) => m.status !== 'deactivated' && m.boardIds.includes(boardId));
+const personOption = (v: View, m: Member) => ({ value: m.userId, label: v.name(m.userId), sub: [m.title, m.status === 'invited' ? 'Invited' : ''].filter((x) => x !== '').join(' · ') || undefined, avatar: true, tone: v.user(m.userId)?.tone });
 
 // ---------------------------------------------------------------- board dialog
 
@@ -61,30 +138,45 @@ interface BoardForm {
   tint: string;
   leadId: string | null;
   template: keyof typeof STAGE_TEMPLATES;
+  /** For a new board: who starts on it. */
+  peopleIds: string[];
 }
+
+const NAME_MAX = 40;
 
 function BoardDialog({ board, onClose, onSaved }: { board: Board | null; onClose: () => void; onSaved: (b: Board) => void }) {
   const v = useView();
   const run = useAct();
   const firstFree = SWATCHES.find((c) => !v.boards.some((b) => b.color.toUpperCase() === c)) ?? SWATCHES[0]!;
-  const [f, setF] = useState<BoardForm>(() => (board ? { name: board.name, color: board.color, tint: board.tint, leadId: board.leadId, template: 'approval' } : { name: '', color: firstFree, tint: tintOf(firstFree), leadId: null, template: 'approval' }));
+  const [f, setF] = useState<BoardForm>(() => (board ? { name: board.name, color: board.color, tint: board.tint, leadId: board.leadId, template: 'approval', peopleIds: [] } : { name: '', color: firstFree, tint: tintOf(firstFree), leadId: null, template: 'approval', peopleIds: [] }));
   const [ownTint, setOwnTint] = useState(!!board && board.tint.toUpperCase() !== tintOf(board.color));
   const [tried, setTried] = useState(false);
 
   const name = f.name.trim();
   const taken = v.boards.some((b) => b.id !== board?.id && !b.archivedAt && b.name.toLowerCase() === name.toLowerCase());
-  const nameError = !name ? 'Name the board.' : taken ? `A board called ${name} already exists.` : undefined;
+  const nameError = !name ? 'Name the board.' : taken ? `A board called ${name} already exists.` : name.length > NAME_MAX ? `Keep the board’s name to ${NAME_MAX} characters: it has to fit the sidebar.` : undefined;
+  // A name that is taken or too long is said at once; an empty one only after trying to save.
+  const showNameError = tried || (name !== '' && !!nameError);
+  const sameAsArchived = !nameError && v.boards.some((b) => b.id !== board?.id && !!b.archivedAt && b.name.toLowerCase() === name.toLowerCase());
   const colorError = !HEX6.test(f.color) ? 'Write the colour as #RRGGBB.' : undefined;
   const tintError = !HEX6.test(f.tint) ? 'Write the colour as #RRGGBB.' : undefined;
 
   const save = async () => {
     setTried(true);
     if (nameError || colorError || tintError) return;
-    const row = await run(() => saveBoard({ id: board?.id, name, color: f.color.toUpperCase(), tint: f.tint.toUpperCase(), leadId: f.leadId, template: board ? undefined : f.template }), board ? `${name} saved` : `Board ${name} added`);
+    const row = await run(
+      () => saveBoard({ id: board?.id, name, color: f.color.toUpperCase(), tint: f.tint.toUpperCase(), leadId: f.leadId, template: board ? undefined : f.template, peopleIds: board ? undefined : f.peopleIds }),
+      board ? `${name} saved` : f.peopleIds.length ? `Board ${name} added with ${plural(f.peopleIds.length, 'person', 'people')} on it` : `Board ${name} added`,
+    );
     if (row) onSaved(row);
   };
 
   const people = sortBy(v.activeMembers, (m) => v.name(m.userId)).map((m) => ({ value: m.userId, label: v.name(m.userId), sub: m.title || undefined, avatar: true, tone: v.user(m.userId)?.tone }));
+  const starters = sortBy(
+    v.members.filter((m) => m.status !== 'deactivated'),
+    (m) => v.name(m.userId),
+  ).map((m) => personOption(v, m));
+  const leadNotOn = !board && !!f.leadId && f.peopleIds.length > 0 && !f.peopleIds.includes(f.leadId);
   const template = STAGE_TEMPLATES[f.template];
 
   return (
@@ -106,8 +198,14 @@ function BoardDialog({ board, onClose, onSaved }: { board: Board | null; onClose
       }
     >
       <div className="flex flex-col gap-3.5">
-        <Field label="Board name" required error={tried ? nameError : undefined}>
-          <Input autoFocus value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="Such as Motion graphics" />
+        <Field
+          label="Board name"
+          required
+          error={showNameError ? nameError : undefined}
+          hint={sameAsArchived ? `An archived board is also called ${name}. Restoring that one later will need one of the two renamed.` : undefined}
+          labelRight={name.length >= NAME_MAX - 8 ? <span className="num text-xs text-ink3">{`${name.length} of ${NAME_MAX}`}</span> : undefined}
+        >
+          <Input autoFocus value={f.name} maxLength={NAME_MAX} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder="Such as Motion graphics" />
         </Field>
         <div className="grid grid-cols-2 gap-4">
           <Field label="Colour" error={tried ? colorError : undefined} hint="The dot beside the board’s name, and its progress bars.">
@@ -150,6 +248,18 @@ function BoardDialog({ board, onClose, onSaved }: { board: Board | null; onClose
         <Field label="Board lead" hint="The person who runs this board. Shown on the board; it does not change what they can see.">
           <Combobox value={f.leadId} onChange={(leadId) => setF({ ...f, leadId })} options={people} clearable placeholder="Nobody yet" />
         </Field>
+        {board ? null : (
+          <Field
+            label="People on this board"
+            hint={
+              leadNotOn
+                ? `${v.name(f.leadId)} leads this board but is not among the people on it. Leading a board does not put someone on it.`
+                : 'Who works on it. Someone whose role reaches their team’s work sees everything on the boards they are on. This can be changed afterwards.'
+            }
+          >
+            <Combobox multiple searchable value={f.peopleIds} onChange={(peopleIds) => setF({ ...f, peopleIds })} options={starters} placeholder="Nobody yet" />
+          </Field>
+        )}
         {board ? null : (
           <Field label="Stages to start with" hint="You can rename, add, reorder and remove stages afterwards.">
             <Select value={f.template} onChange={(template) => setF({ ...f, template })} options={(Object.keys(STAGE_TEMPLATES) as Array<keyof typeof STAGE_TEMPLATES>).map((k) => ({ value: k, label: STAGE_TEMPLATES[k].label }))} />
@@ -350,9 +460,233 @@ function RemoveStageDialog({ board, stage, onClose }: { board: Board; stage: Sta
   );
 }
 
+// ---------------------------------------------------------------- the people on a board
+
+function BoardPeople({ board }: { board: Board }) {
+  const v = useView();
+  const run = useAct();
+  const [picked, setPicked] = useState<string[]>([]);
+  const archived = !!board.archivedAt;
+  const on = sortBy(onBoard(v, board.id), (m) => v.name(m.userId));
+  const ids = on.map((m) => m.userId);
+  const others = sortBy(
+    v.members.filter((m) => m.status !== 'deactivated' && !m.boardIds.includes(board.id)),
+    (m) => v.name(m.userId),
+  );
+  // People who see this board without being on it, because their role (or their own permissions) shows them every task.
+  const anyway = v.activeMembers.filter((m) => !m.boardIds.includes(board.id) && taskReach(v, m) === 'all').length;
+  const block = archived ? `${board.name} is archived. Restore it before changing who is on it.` : placeBlockOf(v, board);
+  const lead = board.leadId ? v.member(board.leadId) : undefined;
+  const leadOff = !!lead && lead.status !== 'deactivated' && !ids.includes(lead.userId);
+  const seesAll = v.scope('tasks.view') === 'all';
+
+  const add = async (userIds: string[]) => {
+    const names = userIds.map((id) => v.name(id));
+    const done = await run(() => setBoardPeople(board.id, [...ids, ...userIds]), `${names.length <= 2 ? names.join(' and ') : plural(names.length, 'person', 'people')} added to ${board.name}`);
+    if (done) setPicked([]);
+  };
+
+  const remove = async (m: Member) => {
+    const name = v.name(m.userId);
+    const reach = taskReach(v, m);
+    const held = v.tasks.filter((t) => t.boardId === board.id && !t.completedAt && !t.cancelledAt && t.steps.some((s) => s.userId === m.userId && !s.doneAt)).length;
+    const what =
+      reach === 'all'
+        ? `${name} sees every board anyway, so nothing changes in what they can see.`
+        : reach === 'team'
+          ? `${name} stops seeing the rest of ${board.name}’s work. Tasks they are on stay theirs and stay visible to them.`
+          : reach === 'own'
+            ? `${name} only sees the tasks they are on, so that stays the same. ${board.name} leaves their sidebar unless they have a task on it.`
+            : `${name}’s role cannot see tasks, so nothing changes in what they can see.`;
+    const ok = await confirm({
+      title: `Take ${name} off ${board.name}?`,
+      body: (
+        <>
+          {what}
+          {held > 0 ? ` They still have ${plural(held, 'open task')} here${seesAll ? '' : ' that you can see'}: those are not moved.` : ''}
+          {board.leadId === m.userId ? ` They stay the board’s lead: that is changed in Edit board.` : ''}
+        </>
+      ),
+      confirmLabel: 'Take off',
+      danger: true,
+    });
+    if (!ok) return;
+    await run(
+      () =>
+        setBoardPeople(
+          board.id,
+          ids.filter((id) => id !== m.userId),
+        ),
+      `${name} taken off ${board.name}`,
+    );
+  };
+
+  return (
+    <Section
+      title="People on this board"
+      sub={`${on.length === 0 ? 'Nobody is on it' : `${plural(on.length, 'person is', 'people are')} on it`}${anyway > 0 ? ` · ${plural(anyway, 'more sees', 'more see')} it because they see every task` : ''}`}
+      pad={false}
+    >
+      <div className="px-[18px] pb-3">
+        <Explain>Being on a board decides whose team’s work it is: someone whose role reaches their team’s work sees everything on the boards they are on. It does not change what their role lets them do.</Explain>
+      </div>
+      {on.length ? (
+        <ul aria-label={`People on ${board.name}`} className="flex flex-col">
+          {on.map((m) => {
+            const name = v.name(m.userId);
+            return (
+              <li key={m.id} className="flex items-center gap-3 border-t border-line2 px-[18px] py-2.5">
+                <div className="min-w-0 flex-1">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <Who name={name} tone={v.user(m.userId)?.tone} sub={m.title || undefined} />
+                    {board.leadId === m.userId ? <Pill tone="ink">Lead</Pill> : null}
+                    {m.status === 'invited' ? <Pill tone="warn">Invited</Pill> : null}
+                  </div>
+                  {/* Under the name, past the avatar: the role they hold, and what being here gives them. */}
+                  <p className="mt-1 truncate pl-[37px] text-xs text-ink3">
+                    <span className="font-medium text-ink2">{v.role(m.roleId)?.name ?? 'No role'}</span> · <span>{REACH[taskReach(v, m)]}</span>
+                  </p>
+                </div>
+                <IconButton icon={UserMinus} label={block ? `${name} cannot be taken off: ${block}` : `Take ${name} off ${board.name}`} variant="ghost" size="sm" disabled={!!block || run.pending} onClick={() => void remove(m)} />
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <div className="border-t border-line2 px-[18px] py-3">
+          <Explain>Nobody is on this board yet. People who see every task still see it; nobody else does until they are put on it or given a task here.</Explain>
+        </div>
+      )}
+      {leadOff ? (
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-line2 px-[18px] py-2.5">
+          <Explain>
+            {v.name(lead!.userId)} leads this board but is not on it. Leading a board does not change what someone sees.
+          </Explain>
+          {block ? null : (
+            <LinkButton tone="muted" disabled={run.pending} onClick={() => void add([lead!.userId])}>
+              Put them on it
+            </LinkButton>
+          )}
+        </div>
+      ) : null}
+      <div className="flex flex-wrap items-center gap-3 border-t border-line2 px-[18px] py-3">
+        <Icon icon={UserPlus} size={15} className="text-ink3" />
+        <Combobox multiple searchable className="w-[280px]" label="Add people" placeholder="Add people" value={picked} onChange={setPicked} disabled={!!block || others.length === 0} options={others.map((m) => ({ ...personOption(v, m), keywords: v.role(m.roleId)?.name }))} />
+        <Button size="sm" variant="dark" disabled={!!block || picked.length === 0} loading={run.pending} onClick={() => void add(picked)}>
+          {picked.length ? `Add ${plural(picked.length, 'person', 'people')}` : 'Add'}
+        </Button>
+        {block ? (
+          <Explain className="flex min-w-0 flex-1 items-start gap-1">
+            <Icon icon={Lock} size={11} className="mt-[2px] flex-none" />
+            {block}
+          </Explain>
+        ) : others.length === 0 ? (
+          <Explain className="min-w-0 flex-1">Everyone in the workspace is already on this board.</Explain>
+        ) : null}
+      </div>
+    </Section>
+  );
+}
+
+// ---------------------------------------------------------------- deleting a board
+
+function DeleteBoardDialog({ board, onClose, onDeleted }: { board: Board; onClose: () => void; onDeleted: () => void }) {
+  const v = useView();
+  const run = useAct();
+  const fresh = useBoardUsage(board.id);
+  // Once the board is gone its counts are too: keep showing the ones the decision was made on.
+  const [shown, setShown] = useState(fresh);
+  if (shown !== fresh && v.board(board.id)) setShown(fresh);
+  const { usage: u, exact } = shown;
+  const stages = v.stagesOf(board.id).length;
+  const archived = !!board.archivedAt;
+  const block = deleteBlockOf(board, u);
+  const archiveBlock = archived ? null : archiveBlockOf(board, u);
+  const one = (names: string[]) => names.length === 1;
+
+  const checks: Array<CheckItem | false> = [
+    u.tasks
+      ? { state: 'stop', title: `${plural(u.tasks, 'task has', 'tasks have')} been on this board`, detail: `${u.openTasks ? `${plural(u.openTasks, 'is', 'are')} still open. ` : 'All finished or dropped. '}A board that has held work is kept, so its history stays whole.` }
+      : { state: 'ok', title: 'No task has ever been on it' },
+    u.planClients
+      ? { state: 'stop', title: `${plural(u.planClients, 'client’s plan names', 'clients’ plans name')} it`, detail: u.livePlanClients ? `${plural(u.livePlanClients, 'plan still creates', 'plans still create')} work on it every month.` : 'None of them creates work on it any more, but each client’s history still points here.' }
+      : { state: 'ok', title: 'No client’s plan names it' },
+    u.packages.length
+      ? { state: 'stop', title: `${one(u.packages) ? 'The package' : 'The packages'} ${u.packages.join(', ')} ${one(u.packages) ? 'has' : 'have'} lines on it`, detail: 'Move those lines to another board in Services and packages first.' }
+      : { state: 'ok', title: 'No package has lines on it' },
+    !block && { state: 'note', title: stages ? `Its ${plural(stages, 'stage')} ${stages === 1 ? 'is' : 'are'} removed with it` : 'It has no stages to remove' },
+    !block && u.people > 0 && { state: 'note', title: `${plural(u.people, 'person is', 'people are')} taken off it`, detail: 'Nothing else about them changes: their role and their other boards stay.' },
+    !block && u.services.length > 0 && { state: 'note', title: `${one(u.services) ? 'The service' : 'The services'} ${u.services.join(', ')} will have no board`, detail: 'Choose another board for it in Services and packages.' },
+    !block && u.openings > 0 && { state: 'note', title: `${plural(u.openings, 'open role')} in hiring will name no board` },
+  ];
+
+  const remove = async () => {
+    if (block) return;
+    const done = await run(() => deleteBoard(board.id), (r) => `${r.name} deleted`);
+    if (done) onDeleted();
+  };
+  const archiveInstead = async () => {
+    const row = await run(() => archiveBoard(board.id, true), `${board.name} archived`);
+    if (row) onClose();
+  };
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      title={`Delete ${board.name}?`}
+      description="Deleting cannot be undone, so it is only for a board that has never held work. This is what was checked."
+      size="md"
+      onSubmit={block ? undefined : remove}
+      footer={
+        block ? (
+          <>
+            <Button variant="ghost" onClick={onClose}>
+              Close
+            </Button>
+            {!archived && !archiveBlock ? (
+              <Button variant="dark" icon={Archive} loading={run.pending} onClick={archiveInstead}>
+                Archive instead
+              </Button>
+            ) : null}
+          </>
+        ) : (
+          <>
+            <Button variant="ghost" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="danger" icon={Trash2} loading={run.pending}>
+              Delete board
+            </Button>
+          </>
+        )
+      }
+    >
+      <div className="flex flex-col gap-3.5">
+        <Checks aria-label={`Checks before deleting ${board.name}`} items={checks} />
+        {!exact ? <Banner tone="info">These counts are what you can see. The delete itself checks the whole workspace and is refused if anything is in the way.</Banner> : null}
+        {block ? (
+          <Banner tone="warn" icon={Lock} title="This board cannot be deleted">
+            {block}
+            {archived
+              ? ' It is already archived: out of the sidebar, the pickers and new plans, with its history kept.'
+              : archiveBlock
+                ? ` It cannot be archived yet either: ${archiveBlock}`
+                : ' Archiving takes it out of the sidebar, the pickers and new plans, and keeps everything it has held.'}
+          </Banner>
+        ) : (
+          <Banner tone="ok" title="Nothing is in the way">
+            {board.name} has never held work, so nothing is lost but the board itself{stages ? ' and its stages' : ''}. The audit log keeps a record that it existed.
+          </Banner>
+        )}
+      </div>
+    </Dialog>
+  );
+}
+
 // ---------------------------------------------------------------- one board
 
-function BoardPanel({ board, onEdit }: { board: Board; onEdit: () => void }) {
+function BoardPanel({ board, onEdit, onDelete }: { board: Board; onEdit: () => void; onDelete: () => void }) {
   const v = useView();
   const run = useAct();
   const [stageDialog, setStageDialog] = useState<Stage | 'new' | null>(null);
@@ -361,11 +695,13 @@ function BoardPanel({ board, onEdit }: { board: Board; onEdit: () => void }) {
   const movable = live.filter((s) => s.kind !== 'done');
   const fixed = live.filter((s) => s.kind === 'done');
   const seesAll = v.scope('tasks.view') === 'all';
-  const open = openOn(v, board.id);
-  const planned = inPlans(v, board.id);
+  // Counted across the whole workspace, so the reasons below are the ones the action would give.
+  const { usage, exact } = useBoardUsage(board.id);
+  const open = usage.openTasks;
   const archived = !!board.archivedAt;
   const lead = v.person(board.leadId);
-  const archiveBlock = archived ? null : open > 0 ? `${board.name} still has ${plural(open, 'open task')}${seesAll ? '' : ' that you can see'}. Finish or drop them first.` : planned ? `A client’s plan still creates work on ${board.name}. Move those lines to another board first.` : null;
+  const archiveBlock = archived ? null : archiveBlockOf(board, usage);
+  const restoreBlock = archived ? restoreBlockOf(v, board) : null;
   const locked = archived;
 
   const toggleArchive = async () => {
@@ -378,7 +714,8 @@ function BoardPanel({ board, onEdit }: { board: Board; onEdit: () => void }) {
       body: (
         <>
           It leaves the sidebar, the board pickers and new plans. Its finished tasks stay in every report and in each client’s history. Nothing is deleted, and it can be restored from this page.
-          {seesAll ? ' It has no open tasks.' : ' If it has open tasks you cannot see, the archive is refused and says how many.'}
+          {exact ? ` It has no open tasks${usage.tasks ? `, and its ${plural(usage.tasks, 'finished or dropped task')} stay where they are` : ''}.` : ' If it has open tasks you cannot see, the archive is refused and says how many.'}
+          {usage.people ? ` The ${plural(usage.people, 'person', 'people')} on it stay on it, for when it is restored.` : ''}
         </>
       ),
       confirmLabel: 'Archive board',
@@ -396,15 +733,16 @@ function BoardPanel({ board, onEdit }: { board: Board; onEdit: () => void }) {
             {archived ? <Pill tone="neutral">Archived</Pill> : null}
           </span>
         }
-        sub={archived ? 'Not offered for new work. Restore it to use it again.' : `${plural(live.length, 'stage')} · ${plural(open, 'open task')}${seesAll ? '' : ' you can see'}`}
+        sub={archived ? 'Not offered for new work. Restore it to use it again.' : `${plural(live.length, 'stage')} · ${plural(open, 'open task')}${exact ? '' : ' you can see'}`}
         action={
           <div className="flex items-center gap-2">
             <Button size="sm" icon={Pencil} onClick={onEdit} disabled={archived}>
               Edit board
             </Button>
-            <Button size="sm" icon={archived ? ArchiveRestore : Archive} onClick={toggleArchive} disabled={!!archiveBlock || run.pending}>
+            <Button size="sm" icon={archived ? ArchiveRestore : Archive} onClick={toggleArchive} disabled={!!archiveBlock || !!restoreBlock || run.pending}>
               {archived ? 'Restore board' : 'Archive board'}
             </Button>
+            <IconButton icon={Trash2} label="Delete board" variant="outline" size="sm" onClick={onDelete} disabled={run.pending} />
           </div>
         }
       >
@@ -430,7 +768,15 @@ function BoardPanel({ board, onEdit }: { board: Board; onEdit: () => void }) {
             Cannot be archived yet: {archiveBlock}
           </Explain>
         ) : null}
+        {restoreBlock ? (
+          <Explain className="mt-2 flex items-start gap-1">
+            <Icon icon={Lock} size={11} className="mt-[2px] flex-none" />
+            Cannot be restored yet: {restoreBlock}
+          </Explain>
+        ) : null}
       </Section>
+
+      <BoardPeople board={board} />
 
       <Section
         title="Stages"
@@ -527,6 +873,8 @@ export default function Boards() {
   const q = useQuery();
   const run = useAct();
   const [dialog, setDialog] = useState<Board | 'new' | null>(null);
+  // Held here, not in the board's panel: the panel goes when its board does.
+  const [deleting, setDeleting] = useState<Board | null>(null);
   const active = v.activeBoards;
   const archived = useMemo(() => v.boards.filter((b) => b.archivedAt), [v.boards]);
   const board = v.board(q.get('board')) ?? active[0] ?? archived[0] ?? null;
@@ -558,7 +906,9 @@ export default function Boards() {
                       <BoardChip color={b.color} className={board.id === b.id ? 'font-semibold' : undefined}>
                         {b.name}
                       </BoardChip>
-                      <span className="pl-[18px] text-xs text-ink3">{plural(v.stagesOf(b.id).length, 'stage')}</span>
+                      <span className="pl-[18px] text-xs text-ink3">
+                        {plural(v.stagesOf(b.id).length, 'stage')} · {plural(onBoard(v, b.id).length, 'person', 'people')}
+                      </span>
                     </button>
                   )}
                 </SortableRows>
@@ -575,23 +925,29 @@ export default function Boards() {
                   <Explain>Kept for history. Not offered for new work.</Explain>
                 </div>
                 <ul aria-label="Archived boards" className="flex flex-col border-t border-line2">
-                  {archived.map((b) => (
-                    <li key={b.id} className="flex items-center gap-2 border-b border-line2 px-3.5 py-2 last:border-b-0">
-                      <button type="button" aria-current={board.id === b.id ? 'true' : undefined} onClick={() => select(b.id)} className="min-w-0 flex-1 text-left">
-                        <BoardChip color={b.color} className="text-ink2">
-                          {b.name}
-                        </BoardChip>
-                      </button>
-                      <Button size="xs" icon={ArchiveRestore} onClick={() => void run(() => archiveBoard(b.id, false), `${b.name} restored`)}>
-                        Restore
-                      </Button>
-                    </li>
-                  ))}
+                  {archived.map((b) => {
+                    const clash = restoreBlockOf(v, b);
+                    return (
+                      <li key={b.id} className="flex flex-col gap-1 border-b border-line2 px-3.5 py-2 last:border-b-0">
+                        <div className="flex items-center gap-2">
+                          <button type="button" aria-current={board.id === b.id ? 'true' : undefined} onClick={() => select(b.id)} className="min-w-0 flex-1 text-left">
+                            <BoardChip color={b.color} className="text-ink2">
+                              {b.name}
+                            </BoardChip>
+                          </button>
+                          <Button size="xs" icon={ArchiveRestore} disabled={!!clash || run.pending} onClick={() => void run(() => archiveBoard(b.id, false), `${b.name} restored`)}>
+                            Restore
+                          </Button>
+                        </div>
+                        {clash ? <Explain>{clash}</Explain> : null}
+                      </li>
+                    );
+                  })}
                 </ul>
               </Card>
             ) : null}
           </div>
-          <BoardPanel key={board.id} board={board} onEdit={() => setDialog(board)} />
+          <BoardPanel key={board.id} board={board} onEdit={() => setDialog(board)} onDelete={() => setDeleting(board)} />
         </div>
       ) : (
         <EmptyState
@@ -611,6 +967,16 @@ export default function Boards() {
           onSaved={(b) => {
             setDialog(null);
             q.set({ board: b.id });
+          }}
+        />
+      ) : null}
+      {deleting ? (
+        <DeleteBoardDialog
+          board={deleting}
+          onClose={() => setDeleting(null)}
+          onDeleted={() => {
+            setDeleting(null);
+            q.set({ board: null });
           }}
         />
       ) : null}

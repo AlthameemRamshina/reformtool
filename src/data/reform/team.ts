@@ -3,8 +3,8 @@
  *
  * Real: each name as the document writes it, the job title, the department and who the
  * person reports to. Where a job description names no manager, the operations manager
- * stands in; "the Management" the document refers to is the owner's seat, which is a login
- * and not a person, because the document names nobody there.
+ * stands in; "the Management" the document refers to is the owner's seat. The document names
+ * nobody there; the founder's name was given separately (see `OWNER`).
  *
  * Nothing else about these people is known, so nothing else is made up: no phone, address,
  * date of birth, emergency contact, documents, employee code or salary, and no attendance
@@ -86,8 +86,12 @@ export interface TeamMember {
   employment?: Member['hr']['employment'];
 }
 
-/** The owner's seat. The job descriptions call it "the Management" and name nobody. */
-export const OWNER: TeamMember = { key: 'management', name: 'Management', role: 'founder', title: 'Owner', boards: [], desk: 'Management', mgr: null, tone: 'lilac' };
+/**
+ * The owner's seat. The job descriptions call it "the Management" and name nobody; the founder's
+ * name, Ramshina Mahmood, was given on 5 December 2026. The key stays `management`, so the ids
+ * made from it do not change.
+ */
+export const OWNER: TeamMember = { key: 'management', name: 'Ramshina Mahmood', role: 'founder', title: 'Founder', boards: [], desk: 'Management', mgr: null, tone: 'lilac' };
 
 export const TEAM: TeamMember[] = [
   { key: 'fasna', name: 'Fasna', role: 'ops', title: 'Operations manager', boards: [], desk: 'Management', mgr: 'management', tone: 'blush' },

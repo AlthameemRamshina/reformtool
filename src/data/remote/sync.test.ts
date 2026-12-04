@@ -1,0 +1,288 @@
+/**
+ * The database's rules against the app's own.
+ *
+ * The demo sample (two tenants, every role) is put in a real Postgres with the migrations
+ * applied, and each person signs in through the same two calls the app makes. What the
+ * database hands a person has to build exactly the View the in-browser store builds for them:
+ * the same tasks, the same clients, the same blanks where they may not look.
+ */
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import type { PGlite } from '@electric-sql/pglite';
+import { setNowForTests } from '@/data/clock';
+import { buildSeed, SEED } from '@/data/seed';
+import { resolveSession, setAuth } from '@/data/session';
+import { emptyTables, store } from '@/data/store';
+import { buildView, type View } from '@/data/view';
+import type { ID, Tables } from '@/domain/types';
+import { as, openDb, seedDb } from '@/test/pg';
+import { addTaskComment, createTask, deleteBoard, invitePerson, moveTask, setBoardPeople, setPersonAccess } from '@/data/actions';
+import { RepoError } from '@/domain/types';
+import { authIdOf, stored } from '@/test/pg';
+import { refresh, settled, start, stop } from './sync';
+import { SYNCED, type Change } from './types';
+
+const TODAY = '2026-12-02';
+const NOW = '2026-12-02T06:00:00.000Z';
+
+let db: PGlite;
+let sample: Tables;
+
+beforeAll(async () => {
+  setNowForTests(NOW);
+  sample = buildSeed(TODAY, NOW);
+  db = await openDb();
+  await seedDb(db, sample);
+}, 120_000);
+
+afterEach(() => {
+  stop();
+  setAuth({ userId: null, tenantId: null, actingAs: null });
+});
+
+/** The sample with only the tables the database holds: what the in-browser store would show of them. */
+function held(): Tables {
+  const t = emptyTables();
+  for (const name of SYNCED) (t as unknown as Record<string, unknown[]>)[name] = sample[name] as unknown[];
+  return t;
+}
+
+function viewOf(tables: Tables, userId: ID, tenantId: ID): View {
+  const st = resolveSession(tables, { userId, tenantId, actingAs: null });
+  if (st.kind !== 'ok') throw new Error(`${userId} has no session in ${tenantId}: ${st.kind}`);
+  return buildView(tables, st.session, TODAY);
+}
+
+const FIELDS = ['users', 'members', 'roles', 'boards', 'stages', 'services', 'packages', 'shifts', 'holidays', 'companyDays', 'clients', 'retainers', 'planVersions', 'fileLinks', 'tasks', 'ledger', 'taskEvents', 'taskComments', 'timeLogs', 'approvals', 'shoots', 'mediaContacts', 'savedViews', 'notifications', 'audit'] as const;
+
+const plain = (rows: unknown): Array<{ id: string }> => (JSON.parse(JSON.stringify(rows)) as Array<{ id: string }>).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+
+describe('what each person is handed', () => {
+  it('builds the same View as the in-browser store, for every active person in both workspaces', async () => {
+    const all = held();
+    const seats = sample.members.filter((m) => m.status === 'active');
+    expect(seats.length).toBeGreaterThan(20);
+    for (const seat of seats) {
+      const me = await start(as(db, seat.userId), { watch: false });
+      expect(me).toBe(seat.userId);
+      const want = viewOf(all, seat.userId, seat.tenantId);
+      const got = viewOf(store.getState().tables, seat.userId, seat.tenantId);
+      for (const f of FIELDS) expect(plain(got[f]), `${seat.userId} in ${seat.tenantId}: ${f}`).toEqual(plain(want[f]));
+      // Nothing of a workspace they hold no seat in.
+      const mine = new Set(sample.members.filter((m) => m.userId === seat.userId && m.status === 'active').map((m) => m.tenantId));
+      for (const name of SYNCED) {
+        if (name === 'tenants' || name === 'users') continue;
+        for (const row of store.getState().tables[name] as unknown as Array<{ tenantId: ID }>) expect(mine.has(row.tenantId), `${seat.userId}: a ${name} row of ${row.tenantId}`).toBe(true);
+      }
+      stop();
+    }
+  }, 240_000);
+
+  it('hands nothing to someone who has left, or who was never added', async () => {
+    const gone = sample.members.find((m) => m.status === 'deactivated')!;
+    await start(as(db, gone.userId), { watch: false });
+    const t = store.getState().tables;
+    expect(t.tasks).toEqual([]);
+    expect(t.clients).toEqual([]);
+    expect(t.members).toEqual([]);
+    expect(SEED.reformTenantId).toBeTruthy();
+  });
+});
+
+/** Sign in as a person and load what the database hands them, as the app does at start-up. */
+async function enter(userId: ID, tenantId: ID = SEED.reformTenantId) {
+  const link = as(db, userId);
+  await start(link, { watch: false });
+  setAuth({ userId, tenantId, actingAs: null });
+  return link;
+}
+const tables = () => store.getState().tables;
+const OWNER = SEED.ownerUserId;
+const REFORM = SEED.reformTenantId;
+
+describe('changes', () => {
+  it('an action is saved to the database, and the next person to look sees it', async () => {
+    await enter(OWNER);
+    const task = tables().tasks.find((t) => t.tenantId === REFORM && t.boardId === 'b_posters' && !t.completedAt && !t.cancelledAt)!;
+    await addTaskComment(task.id, 'Use the festival palette.');
+    const saved = (await stored(db, 'taskComments')).filter((c) => c.taskId === task.id && c.body === 'Use the festival palette.');
+    expect(saved).toHaveLength(1);
+    expect(saved[0]!.authorId).toBe(OWNER);
+
+    // Anjali is on the posters board, so the task and its new comment are hers to see.
+    stop();
+    await enter('u_anjali');
+    expect(tables().taskComments.some((c) => c.id === saved[0]!.id)).toBe(true);
+  });
+
+  it('a new task goes in with its history, and only people who may see it are handed it', async () => {
+    await enter(OWNER);
+    const made = await createTask({ title: 'Launch film teaser', clientId: null, boardId: 'b_web', dueOn: '2026-12-18' });
+    expect((await stored(db, 'tasks')).some((t) => t.id === made.id)).toBe(true);
+    expect((await stored(db, 'taskEvents')).some((e) => e.taskId === made.id && e.kind === 'created')).toBe(true);
+    stop();
+    // Gokul is on the web board; Anjali is not, and the task has no client she works for.
+    await enter('u_gokul');
+    expect(tables().tasks.some((t) => t.id === made.id)).toBe(true);
+    stop();
+    await enter('u_anjali');
+    expect(tables().tasks.some((t) => t.id === made.id)).toBe(false);
+  });
+
+  it('what the database refuses is undone on the screen, with its reason', async () => {
+    // Anjali's own copy says she may; the database is asked all the same, and it is the database that decides.
+    const link = await enter('u_anjali');
+    const hidden = (await stored(db, 'tasks')).find((t) => t.tenantId === REFORM && t.boardId === 'b_web' && !tables().tasks.some((x) => x.id === t.id && x.title !== ''))!;
+    const forged: Change = { t: 'tasks', op: 'put', tenant: REFORM, id: hidden.id, data: { ...hidden, title: 'Mine now' }, rev: 1 };
+    await expect(link.push([forged])).rejects.toMatchObject({ code: 'forbidden' });
+    expect((await stored(db, 'tasks')).find((t) => t.id === hidden.id)!.title).toBe(hidden.title);
+  });
+
+  it('refuses a change made from a stale copy, and brings that copy up to date', async () => {
+    await enter(OWNER);
+    const task = tables().tasks.find((t) => t.tenantId === REFORM && t.boardId === 'b_design' && !t.completedAt && !t.cancelledAt)!;
+    // The task is changed somewhere else (another tab, another person) after this screen loaded it.
+    const other = as(db, OWNER);
+    const theirs = await other.pull(null);
+    const row = theirs.tables.tasks!.find((r) => r.id === task.id)!;
+    await other.push([{ t: 'tasks', op: 'put', tenant: REFORM, id: task.id, data: { ...row.data, description: 'Liya was here first.' }, rev: row.rev }]);
+
+    const stages = tables().stages.filter((s) => s.boardId === 'b_design' && !s.archivedAt).sort((a, b) => a.position - b.position);
+    const next = stages[stages.findIndex((s) => s.id === task.stageId) + 1]!;
+    await expect(moveTask(task.id, next.id)).rejects.toMatchObject({ code: 'conflict' });
+    await settled();
+    // The owner's screen now holds what the database holds: Liya's change, not the move.
+    const now = tables().tasks.find((t) => t.id === task.id)!;
+    expect(now.description).toBe('Liya was here first.');
+    expect(now.stageId).toBe(task.stageId);
+  });
+
+  it('other people’s changes arrive on the next look, and a task that stops being theirs goes', async () => {
+    await enter('u_gokul');
+    const before = tables().tasks.length;
+    const owner = as(db, OWNER);
+    const all = await owner.pull(null);
+    const mine = all.tables.tasks!.find((r) => r.data.tenantId === REFORM && r.data.boardId === 'b_web' && tables().tasks.some((t) => t.id === r.id && t.title !== ''))!;
+    // Moved to a board Gokul is not on, with nobody of his on it.
+    const stage = all.tables.stages!.find((s) => s.data.boardId === 'b_pr')!;
+    await owner.push([{ t: 'tasks', op: 'put', tenant: REFORM, id: mine.id, data: { ...mine.data, boardId: 'b_pr', stageId: stage.id, steps: [], helperIds: [], createdBy: OWNER, clientId: null }, rev: mine.rev }]);
+    await refresh();
+    expect(tables().tasks.some((t) => t.id === mine.id)).toBe(false);
+    expect(tables().tasks.length).toBe(before - 1);
+  });
+});
+
+describe('adding a person', () => {
+  it('the owner adds someone; once they have a sign-in they arrive, and take their seat', async () => {
+    await enter(OWNER);
+    const roleId = sample.members.find((m) => m.userId === 'u_anjali')!.roleId;
+    const added = await invitePerson({ name: 'Devika Menon', email: 'Devika@Reform.example', roleId, title: 'Graphic designer', boardIds: ['b_posters'], joinedOn: TODAY });
+    const seat = (await stored(db, 'members')).find((m) => m.userId === added.user.id)!;
+    expect(seat.status).toBe('invited');
+    expect((await stored(db, 'users')).find((u) => u.id === added.user.id)!.email).toBe('devika@reform.example');
+    stop();
+
+    // Nobody can arrive as her until a sign-in exists for that email.
+    await expect(as(db, added.user.id).pull(null)).rejects.toThrow(/not linked to a person/);
+    // The sign-in is made (scripts/workspace.mjs does this); the database ties it to her by the email.
+    await db.query(`insert into auth.users (id, email) values ($1, $2)`, [authIdOf(added.user.id), 'devika@reform.example']);
+
+    await enter(added.user.id);
+    expect((await stored(db, 'members')).find((m) => m.id === seat.id)!.status).toBe('active');
+    expect((await stored(db, 'audit')).some((a) => a.entityId === seat.id && a.action === 'accepted')).toBe(true);
+    // She sees the posters board's work, as anyone in that role on that board does.
+    expect(tables().tasks.some((t) => t.boardId === 'b_posters' && t.title !== '')).toBe(true);
+    expect(tables().members.find((m) => m.userId === added.user.id)!.status).toBe('active');
+  });
+
+  it('somebody without the permission cannot add a person, even straight to the database', async () => {
+    const link = await enter('u_anjali');
+    const me = (await stored(db, 'members')).find((m) => m.userId === 'u_anjali')!;
+    const user = { id: 'u_smuggled', email: 'smuggled@reform.example', name: 'Smuggled', tone: 'sky', createdAt: NOW };
+    const seat = { ...me, id: 'm_smuggled', userId: 'u_smuggled', status: 'invited' };
+    await expect(
+      link.push([
+        { t: 'users', op: 'put', tenant: null, id: user.id, data: user },
+        { t: 'members', op: 'put', tenant: REFORM, id: seat.id, data: seat },
+      ]),
+    ).rejects.toMatchObject({ code: 'forbidden' });
+    expect((await stored(db, 'users')).some((u) => u.id === 'u_smuggled')).toBe(false);
+  });
+});
+
+describe('the walls', () => {
+  it('one workspace cannot write into another, or read it', async () => {
+    const other = as(db, SEED.secondOwnerUserId);
+    const theirs = await other.pull(null);
+    expect(theirs.tables.tenants!.map((t) => t.id)).toEqual([SEED.secondTenantId]);
+    const board = (await stored(db, 'boards')).find((b) => b.tenantId === REFORM)!;
+    await expect(other.push([{ t: 'boards', op: 'put', tenant: REFORM, id: board.id, data: { ...board, name: 'Taken over' }, rev: 1 }])).rejects.toMatchObject({ code: 'forbidden' });
+    // Nor by claiming a row of theirs belongs to the other workspace.
+    await expect(other.push([{ t: 'boards', op: 'put', tenant: SEED.secondTenantId, id: 'b_smuggled', data: { ...board, id: 'b_smuggled', tenantId: REFORM } }])).rejects.toBeInstanceOf(RepoError);
+    expect((await stored(db, 'boards')).find((b) => b.id === board.id)!.name).toBe(board.name);
+  });
+
+  it('nobody gives themselves more, whatever their browser sends', async () => {
+    const link = await enter('u_anjali');
+    const seat = (await stored(db, 'members')).find((m) => m.tenantId === REFORM && m.userId === 'u_anjali')!;
+    await expect(link.push([{ t: 'members', op: 'put', tenant: REFORM, id: seat.id, data: { ...seat, custom: { 'invoices.view': 'all' } }, rev: 1 }])).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(link.push([{ t: 'members', op: 'put', tenant: REFORM, id: seat.id, data: { ...seat, roleId: 'role_founder' }, rev: 1 }])).rejects.toMatchObject({ code: 'forbidden' });
+    const role = (await stored(db, 'roles')).find((r) => r.id === seat.roleId)!;
+    await expect(link.push([{ t: 'roles', op: 'put', tenant: REFORM, id: role.id, data: { ...role, permissions: { ...role.permissions, 'settings.roles': true } }, rev: 1 }])).rejects.toMatchObject({ code: 'forbidden' });
+    const after = (await stored(db, 'members')).find((m) => m.id === seat.id)!;
+    expect(after.custom).toBeUndefined();
+    expect(after.roleId).toBe(seat.roleId);
+  });
+
+  it('the owner’s changes to access go through, and take effect for that person at once', async () => {
+    await enter(OWNER);
+    await setPersonAccess('u_anjali', { custom: { 'tasks.view': 'all' } });
+    stop();
+    await enter('u_anjali');
+    const everything = (await stored(db, 'tasks')).filter((t) => t.tenantId === REFORM).length;
+    expect(tables().tasks.filter((t) => t.title !== '').length).toBe(everything);
+    stop();
+    await enter(OWNER);
+    await setPersonAccess('u_anjali', { custom: {} });
+  });
+
+  it('what someone could not see is still there after they save the row', async () => {
+    // Whoever runs boards can put people on them, but does not see their HR record.
+    await enter(OWNER);
+    await setPersonAccess('u_gokul', { custom: { 'settings.boards': true, 'tasks.view': 'all' } });
+    stop();
+    const before = (await stored(db, 'members')).find((m) => m.tenantId === REFORM && m.userId === 'u_liya')!;
+    expect(before.hr.phone).not.toBe('');
+    await enter('u_gokul');
+    expect(tables().members.find((m) => m.userId === 'u_liya')!.hr.phone).toBe('');
+    await setBoardPeople('b_web', [...tables().members.filter((m) => m.tenantId === REFORM && m.boardIds.includes('b_web') && m.status !== 'deactivated').map((m) => m.userId), 'u_liya']);
+    const after = (await stored(db, 'members')).find((m) => m.id === before.id)!;
+    expect(after.boardIds).toContain('b_web');
+    expect(after.hr).toEqual(before.hr);
+    stop();
+    await enter(OWNER);
+    await setPersonAccess('u_gokul', { custom: {} });
+  });
+
+  it('a board that holds work cannot be deleted, even by a browser that thinks it is empty', async () => {
+    const link = await enter(OWNER);
+    await expect(deleteBoard('b_posters')).rejects.toThrow(/cannot be deleted/);
+    // Straight to the database, skipping the app's own check.
+    const stages = (await stored(db, 'stages')).filter((s) => s.boardId === 'b_posters');
+    const dels: Change[] = [...stages.map((s): Change => ({ t: 'stages', op: 'del', tenant: REFORM, id: s.id })), { t: 'boards', op: 'del', tenant: REFORM, id: 'b_posters' }];
+    await expect(link.push(dels)).rejects.toMatchObject({ code: 'conflict' });
+    expect((await stored(db, 'boards')).some((b) => b.id === 'b_posters')).toBe(true);
+    expect((await stored(db, 'stages')).filter((s) => s.boardId === 'b_posters')).toHaveLength(stages.length);
+  });
+
+  it('the same planned task cannot be created twice', async () => {
+    const link = await enter(OWNER);
+    const planned = tables().tasks.find((t) => t.tenantId === REFORM && t.origin === 'plan' && t.planLineKey && t.seq != null)!;
+    const twin = { ...planned, id: 'tk_twin' };
+    await expect(link.push([{ t: 'tasks', op: 'put', tenant: REFORM, id: twin.id, data: twin }])).rejects.toMatchObject({ code: 'conflict' });
+  });
+
+  it('somebody who has not signed in gets nothing and changes nothing', async () => {
+    await expect(as(db, null).pull(null)).rejects.toThrow();
+    await expect(as(db, null).push([])).rejects.toThrow();
+  });
+});

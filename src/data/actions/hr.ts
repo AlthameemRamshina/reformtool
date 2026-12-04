@@ -5,7 +5,7 @@ import { canDecideLeave, canSeeAttendance, canSeeRecord } from '@/domain/access'
 import { distanceM } from '@/domain/attendance';
 import { isMonthDay } from '@/domain/calendar';
 import { requestProblem } from '@/domain/leave';
-import { adminBeyond, can as roleCan, permissionDef, reachesBeyond, scopeOf } from '@/domain/permissions';
+import { adminBeyond, can as roleCan, permissionDef, scopeOf } from '@/domain/permissions';
 import { isWorkingDay } from '@/domain/plans';
 import type { Candidate, CandidateStage, CompanyDay, Currency, Expense, HHMM, ID, ISODate, LeaveRequest, Member, Opening } from '@/domain/types';
 import { fmtDate, isISODate, minutesOf, tsOf } from '@/lib/dates';
@@ -89,12 +89,11 @@ export const removeAttendance = (id: ID, reason: string) =>
 function approversOf(c: Ctx, userId: ID): ID[] {
   const m = c.memberOf(userId);
   if (m?.managerId && c.memberOf(m.managerId)?.status === 'active') return [m.managerId];
-  const roles = c.all('roles');
   return c
     .all('members')
     .filter((x) => x.status === 'active' && x.userId !== userId)
     .filter((x) => {
-      const r = roles.find((y) => y.id === x.roleId);
+      const r = c.accessOf(x);
       return r != null && scopeOf(r, 'leave.approve') === 'all';
     })
     .map((x) => x.userId);
@@ -252,7 +251,8 @@ export interface PersonInput {
   employeeCode?: string;
 }
 
-function owners(c: Ctx): Member[] {
+/** The people who hold the owner role and can sign in. A workspace always keeps one. */
+export function activeOwners(c: Ctx): Member[] {
   const ownerRoles = new Set(
     c
       .all('roles')
@@ -368,25 +368,6 @@ export const updatePerson = (userId: ID, patch: PersonPatch) =>
     return row;
   });
 
-export const setPersonRole = (userId: ID, roleId: ID) =>
-  act((c: UserCtx) => {
-    c.need('settings.roles');
-    const before = c.memberOf(userId);
-    if (!before) c.invalid('That person is not in this workspace.');
-    if (before.roleId === roleId) return before;
-    const to = c.get('roles', roleId, 'role');
-    const from = c.find('roles', before.roleId);
-    if ((to.system === 'owner' || from?.system === 'owner') && c.s.role.system !== 'owner') c.forbid('Only an owner can give or take away the owner role.');
-    // The same wall as editing a role: a stronger role cannot be handed out, to anyone, by someone who does not hold what it holds.
-    const over = reachesBeyond(c.s.role, to);
-    if (over) c.forbid(`${to.name} can do more than your own role (“${permissionDef(over).label}”), so you cannot give it.`);
-    if (from?.system === 'owner' && before.status === 'active' && owners(c).length <= 1) c.invalid('The workspace needs at least one owner. Make someone else an owner first.');
-    const row = c.put('members', { ...before, roleId });
-    c.audit('role', before.id, 'role_changed', `${c.name(userId)}: ${from?.name ?? 'no role'} → ${to.name}`);
-    c.notify(userId, 'system', `Your role is now ${to.name}`, 'What you can see and do has changed.', '/dashboard');
-    return row;
-  });
-
 /** What deactivating a person would leave without an owner. Shown before it is done. */
 export interface OpenWork {
   steps: number;
@@ -429,7 +410,7 @@ export const deactivatePerson = (userId: ID, input: { leftOn: ISODate; handOverT
     if (before.status === 'deactivated') return { member: before, moved: openWorkOf(c, userId) };
     if (!isISODate(input.leftOn) || input.leftOn < before.joinedOn) c.invalid('The last day cannot be before the joining date.');
     const role = c.find('roles', before.roleId);
-    if (role?.system === 'owner' && before.status === 'active' && owners(c).length <= 1) c.invalid('The workspace needs at least one owner. Make someone else an owner first.');
+    if (role?.system === 'owner' && before.status === 'active' && activeOwners(c).length <= 1) c.invalid('The workspace needs at least one owner. Make someone else an owner first.');
     if (input.handOverTo === userId) c.invalid('Choose someone else to take over the work.');
     c.needPerson(input.handOverTo, 'person taking over');
     const to = input.handOverTo;
@@ -463,6 +444,56 @@ export const deactivatePerson = (userId: ID, input: { leftOn: ISODate; handOverT
     c.audit('people', before.id, 'deactivated', `Deactivated ${c.name(userId)}; open work moved to ${to ? c.name(to) : 'Unassigned'}`, undefined, moved);
     if (to) c.notify(to, 'assigned', `You have taken over ${c.name(userId)}’s work`, `${moved.steps} task step${moved.steps === 1 ? '' : 's'}, ${moved.leads} lead${moved.leads === 1 ? '' : 's'}, ${moved.clients} client${moved.clients === 1 ? '' : 's'}`, '/projects/my-work');
     return { member: row, moved };
+  });
+
+/** Everything that already names a person, in the words a refusal uses. Empty when nothing does. */
+function namedIn(c: Ctx, userId: ID): string[] {
+  const n = (count: number, one: string, many: string) => (count > 0 ? `${count} ${count === 1 ? one : many}` : '');
+  const tasks = c.all('tasks').filter((t) => t.steps.some((s) => s.userId === userId) || t.helperIds.includes(userId)).length;
+  const records =
+    c.all('attendance').filter((a) => a.userId === userId).length +
+    c.all('leaveRequests').filter((r) => r.userId === userId).length +
+    c.all('timeLogs').filter((l) => l.userId === userId).length +
+    c.all('expenses').filter((e) => e.submittedBy === userId).length;
+  return [
+    n(tasks, 'task', 'tasks'),
+    n(c.all('leads').filter((l) => l.ownerId === userId).length, 'lead', 'leads'),
+    n(c.all('followUps').filter((f) => f.ownerId === userId).length, 'follow-up', 'follow-ups'),
+    n(c.all('clients').filter((x) => x.accountManagerId === userId).length, 'client', 'clients'),
+    n(c.all('planVersions').filter((p) => p.lines.some((l) => l.ownerId === userId || l.reviewerId === userId || l.copyId === userId)).length, 'client plan', 'client plans'),
+    n(c.all('shoots').filter((s) => s.crewIds.includes(userId)).length, 'shoot', 'shoots'),
+    n(c.all('members').filter((m) => m.managerId === userId).length, 'person who reports to them', 'people who report to them'),
+    n(c.all('boards').filter((b) => b.leadId === userId).length, 'board they lead', 'boards they lead'),
+    n(records, 'attendance, leave, time or expense record', 'attendance, leave, time or expense records'),
+  ].filter((x) => x !== '');
+}
+
+/** Read-only: what already names a person, for the screen that offers to withdraw their invitation. Null when the viewer may not ask. */
+export function invitationHolds(userId: ID): string[] | null {
+  const s = currentSession();
+  if (!s || !roleCan(s.role, 'people.manage')) return null;
+  return asSystem(s.tenant.id, (c: Ctx) => (c.memberOf(userId) ? namedIn(c, userId) : null));
+}
+
+/**
+ * Take back an invitation nobody has used: the seat is removed, as if it had not been sent.
+ * Only for someone who has never signed in and whom nothing names yet. Anyone else is
+ * deactivated instead, which hands their work over and keeps their record.
+ */
+export const withdrawInvite = (userId: ID) =>
+  act((c: UserCtx) => {
+    c.need('people.manage');
+    const before = c.memberOf(userId);
+    if (!before) c.invalid('That person is not in this workspace.');
+    const name = c.name(userId);
+    if (before.status !== 'invited') c.invalid(`${name} has already signed in, so there is no invitation to withdraw. Deactivate them instead: their record and history are kept.`);
+    const named = namedIn(c, userId);
+    if (named.length) c.invalid(`${name} is already named on ${named.join(', ')}. Deactivate them instead: that hands the work over and keeps the record.`);
+    c.delWhere('notifications', (x) => x.userId === userId);
+    c.del('members', before.id);
+    c.forgetUser(userId);
+    c.audit('people', before.id, 'invite_withdrawn', `Withdrew the invitation of ${name}`);
+    return { name };
   });
 
 export const reactivatePerson = (userId: ID) =>
@@ -604,9 +635,8 @@ export function applyToOpening(tenantSlug: string, slug: string, input: Omit<Can
         hit.tenantId,
         (c: Ctx) => {
           const row = insertCandidate(c, { ...input, openingId: hit.opening.id }, 'link');
-          const roles = c.all('roles');
           for (const m of c.all('members')) {
-            const r = roles.find((x) => x.id === m.roleId);
+            const r = c.accessOf(m);
             if (m.status === 'active' && r && roleCan(r, 'hiring.manage')) c.notify(m.userId, 'system', `New application: ${row.name}`, hit.opening.title, '/hr/hiring');
           }
         },
@@ -650,9 +680,8 @@ export const submitExpense = (input: ExpenseInput) =>
   act((c: UserCtx) => {
     c.need('expenses.view', 'Expense claims are switched off for your role.');
     const row = c.add('expenses', { ...cleanExpense(c, input), submittedBy: c.me, status: 'submitted', decidedBy: null, decidedAt: null, decisionNote: '', at: c.now });
-    const roles = c.all('roles');
     for (const m of c.all('members')) {
-      const r = roles.find((x) => x.id === m.roleId);
+      const r = c.accessOf(m);
       if (m.status === 'active' && r && roleCan(r, 'expenses.approve')) c.notify(m.userId, 'expense', `${c.name(c.me)} claimed an expense`, row.note || row.payee, '/hr/expenses');
     }
     return row;

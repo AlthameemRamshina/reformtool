@@ -13,11 +13,11 @@ import { buildReform } from '@/data/reform';
 import { initStore } from '@/data/store';
 import { canEditTask } from '@/domain/access';
 import { isWorkingDay, planFor } from '@/domain/plans';
-import { nextStage, stepAt } from '@/domain/tasks';
-import type { Task } from '@/domain/types';
-import { dateOfTs, eachDay, fmtLong, monthEnd, monthKey, monthStart } from '@/lib/dates';
-import { closeApp, currentView, freshData, installDom, NOW, openApp, SEED, signInAs, tables, TODAY } from '@/test/app';
-import { boardCards, counters, monthRows, parseQuery, visibleBoards } from './filter';
+import { isUnassigned, nextStage, stepAt } from '@/domain/tasks';
+import type { StageKind, Task } from '@/domain/types';
+import { addDays, dateOfTs, eachDay, fmtLong, monthEnd, monthKey, monthStart } from '@/lib/dates';
+import { closeApp, currentView, freshData, installDom, NOW, openApp, SEED, signInAs, tables, TODAY, type OpenApp } from '@/test/app';
+import { boardCards, counters, emptyWords, KIND_NAME, KIND_ORDER, monthRows, parseQuery, QUICK_STATES, SOON_DAYS, STATE_LABEL, visibleBoards } from './filter';
 import { csvOf } from './TaskList';
 
 beforeAll(installDom);
@@ -230,16 +230,16 @@ function currentViewAs(userId: string) {
   return currentView();
 }
 
-/** The boards the list names above its figures: a chip for each with work in the month, and one line for the rest. */
-function stripBoards(): { chips: string[]; quiet: string[] } {
-  const list = screen.queryByRole('list', { name: 'Boards' });
-  const line = screen.queryByLabelText('Boards with no tasks');
-  return {
-    chips: list ? within(list).getAllByRole('listitem').map((li) => within(li).getAllByRole('button')[0].textContent ?? '') : [],
-    quiet: line ? within(line).getAllByRole('link').map((a) => a.textContent ?? '') : [],
-  };
-}
-const everyBoardOnStrip = (): string[] => [...stripBoards().chips, ...stripBoards().quiet].sort();
+/** The boards across the top of both board pages: all of them together first, then each board this person sees. */
+const tabLinks = () => within(screen.getByRole('navigation', { name: 'Boards' })).getAllByRole('link');
+const tabIds = (): string[] => tabLinks().map((a) => a.dataset.board!);
+const tab = (id: string) => tabLinks().find((a) => a.dataset.board === id)!;
+/** The names of the boards the tabs offer, apart from all of them together. */
+const everyBoardOnTabs = (): string[] =>
+  tabIds()
+    .filter((id) => id !== 'all')
+    .map((id) => tables().boards.find((b) => b.id === id)!.name)
+    .sort();
 
 describe('who sees what', () => {
   it('a designer sees her boards’ work, may move only her own, and is offered no assigning, dropping or adding', async () => {
@@ -249,7 +249,7 @@ describe('who sees what', () => {
     expect(v.tasks.length).toBeLessThan(reformTasks().length);
     expect(figure(box, 'Planned')).toBe(v.tasks.filter((t) => t.workMonth === '2026-12').length);
     expect(screen.queryByRole('button', { name: 'New task' })).not.toBeInTheDocument();
-    expect(everyBoardOnStrip()).toEqual(['Design', 'Posters']);
+    expect(everyBoardOnTabs()).toEqual(['Design', 'Posters']);
     // Only her own rows can be picked, and the bar offers moving and nothing else.
     const own = await region('December 2026: its own work');
     const shown = rowsIn(own).map((r) => taskNow(r.dataset.task!));
@@ -268,7 +268,7 @@ describe('who sees what', () => {
     const { user } = await openApp('/projects?view=list', FOUNDER);
     const own = await region('December 2026: its own work');
     expect(screen.getByRole('button', { name: 'New task' })).toBeInTheDocument();
-    expect(everyBoardOnStrip()).toEqual(currentView().activeBoards.map((b) => b.name).sort());
+    expect(everyBoardOnTabs()).toEqual(currentView().activeBoards.map((b) => b.name).sort());
     const first = rowsIn(own).find((r) => within(r).queryByRole('checkbox'))!;
     await user.click(within(first).getByRole('checkbox'));
     const bar = await screen.findByRole('region', { name: 'Selected tasks' });
@@ -810,6 +810,10 @@ describe('the board', () => {
     const { v, task } = pick(FOUNDER, (x, t) => t.boardId === 'b_posters' && inDecember(t) && x.kindOf(t.stageId) !== 'done' && !t.steps.find((s) => !s.doneAt)?.userId && t.steps.length > 0);
     const to = v.activeMembers.find((mm) => mm.boardIds.includes('b_posters'))!;
     const { user } = await openApp('/projects/board/posters', FOUNDER);
+    // The tray opens on asking, as on All boards, so the columns keep the page.
+    expect(await screen.findByRole('button', { name: /^Assign \d+ unassigned$/ }, LONG)).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('region', { name: 'Unassigned' })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /^Assign \d+ unassigned$/ }));
     const tray = await region('Unassigned');
     const item = within(tray).getByRole('button', { name: task.title }).closest('li')!;
     await user.click(within(item).getByRole('combobox', { name: 'Assign' }));
@@ -820,47 +824,112 @@ describe('the board', () => {
   });
 });
 
-/** Give several boards' columns a place on the page, one lane under another, and one card a place in its column. */
-function layOutLanes(lanes: string[][], cardEl: HTMLElement, cardStageId: string): void {
+// ---------------------------------------------------------------- all boards, and the filters over every list
+
+/** Give the columns of All boards and one card a place on the page, which jsdom does not. */
+function layOutKinds(cardEl: HTMLElement): void {
   const place = (el: Element, left: number, top: number, width: number, height: number) => {
     el.getBoundingClientRect = () => ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON: () => ({}) }) as DOMRect;
   };
-  lanes.forEach((stageIds, lane) => stageIds.forEach((id, i) => place(column(id), i * 300, lane * 700, 280, 600)));
-  const lane = lanes.findIndex((ids) => ids.includes(cardStageId));
-  place(cardEl, lanes[lane].indexOf(cardStageId) * 300 + 10, lane * 700 + 60, 260, 90);
+  const columns = [...document.querySelectorAll<HTMLElement>('[data-kind]')];
+  columns.forEach((el, i) => place(el, i * 300, 0, 280, 600));
+  place(cardEl, columns.findIndex((el) => el.contains(cardEl)) * 300 + 10, 60, 260, 90);
 }
-const lanesOnPage = () => screen.queryAllByRole('region', { name: / lane$/ });
-const laneNames = () => lanesOnPage().map((el) => el.getAttribute('aria-label'));
+const kindColumn = (kind: StageKind) => document.querySelector<HTMLElement>(`[data-kind="${kind}"]`)!;
+const kindsOnPage = () => [...document.querySelectorAll<HTMLElement>('[data-kind]')].map((el) => el.dataset.kind);
+const kindCards = () => [...document.querySelectorAll<HTMLElement>('[data-kind] [data-task]')];
+const cardsWord = (n: number) => (n === 1 ? '1 card' : `${n} cards`);
+const tasksWord = (n: number) => (n === 1 ? '1 task' : `${n} tasks`);
+const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-describe('all boards as a kanban', () => {
-  it('opens as a kanban with a lane of its own stages for each board, and reads as a list through the address', async () => {
+/** How many rows All boards, or one board's page, lists for a query. */
+function matching(v: View, query: string, boardId?: string): number {
+  const m = monthRows(v, parseQuery(v, new URLSearchParams(query), boardId));
+  return m.own.length + m.carried.length;
+}
+
+/** A column shows its first cards and offers the rest: ask for more until the card is on the page. */
+async function reveal(user: OpenApp['user'], id: string): Promise<HTMLElement> {
+  for (let i = 0; i < 12 && !card(id); i++) {
+    const more = screen.queryAllByRole('button', { name: /^Show \d+ more of \d+$/ });
+    if (!more.length) break;
+    for (const b of more) await user.click(b);
+  }
+  expect(card(id)).not.toBeNull();
+  return card(id)!;
+}
+
+/** The quick filters over a list of tasks, and one of them by its words. */
+const chips = () => screen.getByRole('group', { name: 'Quick filters' });
+const chip = (label: string) => within(chips()).getByRole('button', { name: new RegExp(`^${esc(label)}\\s*\\d+$`) });
+const chipCount = (label: string) => Number(/(\d+)$/.exec(chip(label).textContent ?? '')![1]);
+
+/** Start the app from Reform Media's own set-up instead of the sample. */
+async function loadReform(): Promise<void> {
+  await initStore({ seed: () => ({ tables: buildReform(TODAY, NOW), seededFor: TODAY }), persist: false, fresh: true });
+  runJobs();
+}
+
+describe('all boards as one kanban', () => {
+  it('puts the boards across the top and every board’s cards under the kinds of stage, each card saying its board and its stage', async () => {
     const { user, url } = await openApp('/projects', FOUNDER);
     const v = currentView();
     const m = monthRows(v, parseQuery(v, new URLSearchParams()));
     const cards = boardCards(m);
+    const boards = visibleBoards(v);
     expect(await screen.findByRole('radio', { name: 'Kanban' }, LONG)).toBeChecked();
     expect(screen.getByRole('radio', { name: 'List' })).not.toBeChecked();
-    // A lane for every board that has a card, in the boards' own order, and no lane without one.
-    const withCards = v.activeBoards.filter((b) => cards.some((c) => c.task.boardId === b.id));
-    expect(withCards.length).toBeGreaterThan(2);
-    await waitFor(() => expect(laneNames()).toEqual(withCards.map((b) => `${b.name} lane`)), LONG);
 
-    // A lane's columns are its board's live stages and nothing else, each holding that stage's cards.
-    for (const board of withCards.slice(0, 3)) {
-      const lane = screen.getByRole('region', { name: `${board.name} lane` });
-      const stages = v.stagesOf(board.id);
-      expect([...lane.querySelectorAll<HTMLElement>('[data-stage]')].map((el) => el.dataset.stage)).toEqual(stages.map((s) => s.id));
-      for (const s of stages) {
-        const n = cards.filter((c) => c.task.stageId === s.id).length;
-        expect(within(lane).getByRole('group', { name: `${s.name}: ${n === 1 ? '1 card' : `${n} cards`}` })).toBeInTheDocument();
+    // The boards run across the top: all of them first, then each in the sidebar's order, every one a link.
+    expect(boards.length).toBeGreaterThan(4);
+    await waitFor(() => expect(tabIds()).toEqual(['all', ...boards.map((b) => b.id)]), LONG);
+    expect(tab('all')).toHaveAttribute('href', '/projects');
+    expect(tab('all')).toHaveAttribute('aria-current', 'page');
+    expect(tab('all')).toHaveTextContent(new RegExp(`^All boards${matching(v, 'state=open')} still not done${matching(v, 'state=late')} late$`));
+    for (const b of boards) {
+      const el = tab(b.id);
+      expect(el).toHaveAttribute('href', `/projects/board/${b.slug}`);
+      expect(el).not.toHaveAttribute('aria-current');
+      // Its figures are what "Still not done" and "Overdue" leave on that board; its words are the board's month.
+      const left = matching(v, 'state=open', b.id);
+      const late = matching(v, 'state=late', b.id);
+      expect(el).toHaveTextContent(new RegExp(`^${esc(b.name)}${left ? `${left} still not done` : ''}${late ? `${late} late` : ''}$`));
+      const own = monthRows(v, parseQuery(v, new URLSearchParams(), b.id));
+      if (own.book.planned === 0 && own.carry.total === 0) expect(el.title).toBe(`${b.name}: nothing in December`);
+      else {
+        expect(el.title).toContain(`${b.name}: ${own.book.delivered} of ${own.book.planned - own.book.dropped} done`);
+        expect(el.title).toContain(own.carry.total ? `${own.carry.total} carried in, ${own.carry.stillOpen} still open` : 'nothing carried in');
       }
-      for (const el of lane.querySelectorAll<HTMLElement>('[data-task]')) expect(taskNow(el.dataset.task!).boardId).toBe(board.id);
-      // The lane's own line is the board's month, from the same book its own page shows.
-      const own = monthRows(v, parseQuery(v, new URLSearchParams(), board.id));
-      expect(lane).toHaveTextContent(`${own.book.delivered} of ${own.book.planned - own.book.dropped} done`);
-      expect(lane).toHaveTextContent(own.carry.total ? `${own.carry.total} carried in · ${own.carry.cleared} cleared, ${own.carry.dropped} dropped, ${own.carry.stillOpen} still open` : 'Nothing carried in');
-      expect(within(lane).getByRole('link', { name: `Open the ${board.name} board` })).toHaveAttribute('href', `/projects/board/${board.slug}`);
     }
+
+    // One row of columns, not a lane for each board: a column for every kind of stage a board has, in the order work passes through them.
+    expect(screen.queryAllByRole('region', { name: / lane$/ })).toHaveLength(0);
+    expect(document.querySelector('[data-stage]')).toBeNull();
+    const kinds = KIND_ORDER.filter((k) => boards.some((b) => v.stagesOf(b.id).some((s) => s.kind === k)));
+    expect(kinds).toEqual(['todo', 'active', 'review', 'client', 'scheduled', 'done']);
+    expect(kindsOnPage()).toEqual(kinds);
+    const frame = screen.getByRole('group', { name: 'All boards, by kind of stage' });
+    for (const k of kinds) expect(within(frame).getByRole('group', { name: `${KIND_NAME[k]}: ${cardsWord(cards.filter((c) => c.info.kind === k).length)}` })).toBeInTheDocument();
+    expect(kinds.map((k) => KIND_NAME[k])).toEqual(['To do', 'Being made', 'Internal review', 'Client approval', 'Scheduled', 'Done']);
+
+    // A card stands under the kind of its own stage, and says which board it is on and what that board calls the stage.
+    const shown = kindCards();
+    expect(shown.length).toBeGreaterThan(30);
+    const boardsSeen = new Set<string>();
+    const namesInActive = new Set<string>();
+    for (const el of shown) {
+      const t = taskNow(el.dataset.task!);
+      const stage = v.stage(t.stageId)!;
+      expect(el.closest<HTMLElement>('[data-kind]')!.dataset.kind).toBe(stage.kind);
+      const place = el.querySelector<HTMLElement>('[data-place]')!;
+      expect(place).toHaveTextContent(v.board(t.boardId)!.name);
+      expect(within(place).getByTitle(`Stage: ${stage.name}`)).toHaveTextContent(stage.name);
+      boardsSeen.add(t.boardId);
+      if (stage.kind === 'active') namesInActive.add(stage.name);
+    }
+    expect(boardsSeen.size).toBeGreaterThan(2);
+    // Stages that boards name differently share a column, which is why the card carries the name.
+    expect(namesInActive.size).toBeGreaterThan(1);
 
     // The heading counts the tasks the filters match, the same number the list shows; what is not a card is said.
     const total = m.own.length + m.carried.length;
@@ -869,79 +938,163 @@ describe('all boards as a kanban', () => {
     const off = total - cards.length;
     expect(off).toBeGreaterThan(0);
     expect(screen.getByRole('note')).toHaveTextContent(`${off} dropped tasks match these filters and are not on the board`);
-    // Work carried in sits in its lane, flagged with the month it belongs to.
+    // Work carried in is flagged with the month it belongs to.
     const carriedCard = cards.find((c) => c.section === 'carried' && open(c.task))!;
-    await waitFor(() => expect(card(carriedCard.task.id)).not.toBeNull());
-    expect(within(card(carriedCard.task.id)!).getByText(/^From (November|October)$/)).toBeInTheDocument();
+    expect(within(await reveal(user, carriedCard.task.id)).getByText(/^From (November|October)$/)).toBeInTheDocument();
 
-    // The switch is the address: List adds view=list, Kanban takes it off again.
+    // The switch is the address: List adds view=list, Kanban takes it off again. The tabs stay, and carry it.
     await user.click(screen.getByRole('radio', { name: 'List' }));
     await waitFor(() => expect(url()).toBe('/projects?view=list'));
-    expect(within(await region('December 2026: its own work')).getByText(`${m.own.length} tasks`)).toBeInTheDocument();
-    expect(lanesOnPage()).toHaveLength(0);
-    expect(document.querySelector('[data-stage]')).toBeNull();
+    const own = await region('December 2026: its own work');
+    expect(within(own).getByText(`${m.own.length} tasks`)).toBeInTheDocument();
+    // In the list a row names its board and its stage in columns of their own.
+    const headers = within(own).getAllByRole('columnheader').map((th) => th.textContent ?? '');
+    expect(headers).toContain('Board');
+    expect(headers).toContain('Stage');
+    expect(kindsOnPage()).toEqual([]);
     expect(screen.getByText(`December 2026 · ${total} tasks`)).toBeInTheDocument();
+    expect(tabIds()).toEqual(['all', ...boards.map((b) => b.id)]);
+    expect(tab('b_posters')).toHaveAttribute('href', '/projects/board/posters?view=list');
     await user.click(screen.getByRole('radio', { name: 'Kanban' }));
     await waitFor(() => expect(url()).toBe('/projects'));
-    await waitFor(() => expect(lanesOnPage()).toHaveLength(withCards.length));
-    closeApp();
-
-    // An address that says list opens as the list, with its filters; one that does not opens as the kanban.
-    await openApp('/projects?board=posters&view=list', FOUNDER);
-    expect(await screen.findByRole('radio', { name: 'List' }, LONG)).toBeChecked();
-    expect(await region('December 2026: its own work')).toBeInTheDocument();
-    closeApp();
-    await openApp('/projects?board=posters', FOUNDER);
-    await waitFor(() => expect(laneNames()).toEqual(['Posters lane']), LONG);
-    expect(screen.queryByLabelText('Boards with no cards')).not.toBeInTheDocument();
+    await waitFor(() => expect(kindsOnPage()).toEqual(kinds));
   });
 
-  it('a card moves along its own lane, a drop on another board’s column is refused in words, and someone else’s card by the action', async () => {
+  it('one board is that board’s own page: an address that narrows All boards to a board leads there, with its other filters', async () => {
+    const first = await openApp('/projects?board=posters&view=list&state=open', FOUNDER);
+    await waitFor(() => expect(first.url()).toBe('/projects/board/posters?view=list&state=open'), LONG);
+    expect(await screen.findByRole('heading', { level: 1, name: 'Posters' }, LONG)).toBeInTheDocument();
+    expect(await region('December 2026: its own work')).toBeInTheDocument();
+    expect(chip('Still not done')).toHaveAttribute('aria-pressed', 'true');
+    closeApp();
+
+    // By its id too, and as the board's own stages, not the kinds.
+    const second = await openApp('/projects?board=b_posters', FOUNDER);
+    const v = currentView();
+    await waitFor(() => expect(second.url()).toBe('/projects/board/posters'), LONG);
+    await waitFor(() => expect(document.querySelectorAll('[data-stage]').length).toBe(v.stagesOf('b_posters').length), LONG);
+    expect(kindsOnPage()).toEqual([]);
+    expect(tab('b_posters')).toHaveAttribute('aria-current', 'page');
+    expect(tab('all')).not.toHaveAttribute('aria-current');
+    // A board's own cards do not repeat the board or the stage: the column says it.
+    expect(document.querySelector('[data-place]')).toBeNull();
+    closeApp();
+
+    // A board that is not there stays a filter that shows nothing, and comes off with the rest.
+    const third = await openApp('/projects?board=no-such-board', FOUNDER);
+    expect(await screen.findByText('No cards match these filters', undefined, LONG)).toBeInTheDocument();
+    await third.user.click(screen.getByRole('button', { name: 'Clear filters' }));
+    await waitFor(() => expect(third.url()).toBe('/projects'));
+  });
+
+  it('a tab keeps the filters, so one question is read board by board', async () => {
+    const { user, url } = await openApp('/projects?client=c_02&state=open&view=list', FOUNDER);
+    await summary();
+    const v = currentView();
+    // Each tab counts what the other filters leave on its board.
+    const here = matching(v, 'client=c_02&state=open', 'b_posters');
+    expect(here).toBeGreaterThan(0);
+    expect(tab('b_posters')).toHaveTextContent(new RegExp(`^Posters${here} still not done`));
+    expect(tab('all')).toHaveTextContent(new RegExp(`^All boards${matching(v, 'client=c_02&state=open')} still not done`));
+    expect(tab('b_posters')).toHaveAttribute('href', '/projects/board/posters?client=c_02&state=open&view=list');
+    await user.click(tab('b_posters'));
+    await waitFor(() => expect(url()).toBe('/projects/board/posters?client=c_02&state=open&view=list'));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Posters' }, LONG)).toBeInTheDocument();
+    expect(tab('b_posters')).toHaveAttribute('aria-current', 'page');
+    expect(chip('Still not done')).toHaveAttribute('aria-pressed', 'true');
+    const own = await region('December 2026: its own work');
+    expect(rowsIn(own).length).toBeGreaterThan(0);
+    for (const r of rowsIn(own)) {
+      const t = taskNow(r.dataset.task!);
+      expect(t.boardId === 'b_posters' && t.clientId === 'c_02' && open(t), t.title).toBe(true);
+    }
+    // And back to all of them, with the same filters.
+    expect(tab('all')).toHaveAttribute('href', '/projects?client=c_02&state=open&view=list');
+    await user.click(tab('all'));
+    await waitFor(() => expect(url()).toBe('/projects?client=c_02&state=open&view=list'));
+    expect(await screen.findByRole('heading', { level: 1, name: 'All boards' }, LONG)).toBeInTheDocument();
+  });
+
+  it('a card dropped on a column goes to its own board’s first stage of that kind; the same kind is nothing, and someone else’s card is refused by the action', async () => {
     const { v, task: mine } = pick('u_anjali', (x, t) => t.boardId === 'b_posters' && inDecember(t) && x.kindOf(t.stageId) === 'active' && stepAt(t, t.stageId)?.userId === 'u_anjali');
     const theirs = v.tasks.find((t) => t.boardId === 'b_posters' && inDecember(t) && v.kindOf(t.stageId) === 'active' && !canEditTask(v.access, t))!;
     expect(theirs).toBeTruthy();
-    const posters = v.stagesOf('b_posters');
-    const design = v.stagesOf('b_design');
-    const review = posters.find((s) => s.kind === 'review')!;
-    await openApp('/projects', 'u_anjali');
-    await waitFor(() => expect(laneNames()).toEqual(['Design lane', 'Posters lane']), LONG);
-    await waitFor(() => expect(card(mine.id)).not.toBeNull());
-    const lanes = [design.map((s) => s.id), posters.map((s) => s.id)];
+    const review = v.stagesOf('b_posters').find((s) => s.kind === 'review')!;
+    const { user } = await openApp('/projects', 'u_anjali');
+    await waitFor(() => expect(kindCards().length).toBeGreaterThan(0), LONG);
+    await reveal(user, mine.id);
+    await reveal(user, theirs.id);
     const moves = (id: string) => eventsOf(id).filter((e) => e.kind === 'stage').length;
     const before = moves(mine.id);
 
-    // Onto a column of the Design board: nothing moves, and the page says why.
-    layOutLanes(lanes, card(mine.id)!, mine.stageId);
-    drag(card(mine.id)!, column(design[1].id));
-    expect(await screen.findByText(`${design[1].name} is a stage of Design`)).toBeInTheDocument();
-    expect(screen.getByText(`“${mine.title}” is on the Posters board, and moves only between that board’s stages.`)).toBeInTheDocument();
+    // Let go on the column it is already in: nothing moves, and nothing is asked or said.
+    layOutKinds(card(mine.id)!);
+    drag(card(mine.id)!, kindColumn('active'));
+    await new Promise((done) => setTimeout(done, 60));
     expect(taskNow(mine.id).stageId).toBe(mine.stageId);
-    expect(taskNow(mine.id).boardId).toBe('b_posters');
     expect(moves(mine.id)).toBe(before);
-    expect(column(mine.stageId).contains(card(mine.id))).toBe(true);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(kindColumn('active').contains(card(mine.id))).toBe(true);
 
     // Someone else's card has no move menu, and dragging it is refused by the action.
     expect(within(card(theirs.id)!).queryByRole('button', { name: 'Move to another stage' })).not.toBeInTheDocument();
-    layOutLanes(lanes, card(theirs.id)!, theirs.stageId);
-    drag(card(theirs.id)!, column(review.id));
+    layOutKinds(card(theirs.id)!);
+    drag(card(theirs.id)!, kindColumn('review'));
     expect(await screen.findByText('You do not have access to do that.')).toBeInTheDocument();
     expect(taskNow(theirs.id).stageId).toBe(theirs.stageId);
-    expect(column(theirs.stageId).contains(card(theirs.id))).toBe(true);
+    expect(kindColumn('active').contains(card(theirs.id))).toBe(true);
 
-    // Her own card goes where it is dropped on its own lane, and the reviewer is told, as from the board's own page.
-    layOutLanes(lanes, card(mine.id)!, mine.stageId);
-    drag(card(mine.id)!, column(review.id));
+    // Her own card, dropped under "Internal review", goes to the Posters board's review stage, and the reviewer is told as from the board's own page.
+    layOutKinds(card(mine.id)!);
+    drag(card(mine.id)!, kindColumn('review'));
     await waitFor(() => expect(taskNow(mine.id).stageId).toBe(review.id));
-    await waitFor(() => expect(column(review.id).contains(card(mine.id))).toBe(true));
+    await waitFor(() => expect(kindColumn('review').contains(card(mine.id))).toBe(true));
+    expect(within(card(mine.id)!).getByTitle(`Stage: ${review.name}`)).toBeInTheDocument();
+    expect(taskNow(mine.id).boardId).toBe('b_posters');
     expect(taskNow(mine.id).workMonth).toBe(mine.workMonth);
+    expect(moves(mine.id)).toBe(before + 1);
     expect(noticesFor(stepAt(mine, review.id)!.userId!, mine.id).filter((n) => n.type === 'handoff')).toHaveLength(1);
   });
 
-  it('a designer is shown only her boards’ lanes, and a move menu only on her own cards', async () => {
+  it('refuses in words a column the card’s own board has no stage for, and the card’s menu lists only its own board’s stages', async () => {
+    // A board that never sends work to the client: it has no stage of that kind to drop a card into.
+    const { v, task } = pick(FOUNDER, (x, t) => inDecember(t) && !x.stagesOf(t.boardId).some((s) => s.kind === 'client') && !!nextStage(t, x.stagesOf(t.boardId)));
+    const board = v.board(task.boardId)!;
+    const stages = v.stagesOf(board.id);
+    const from = v.stage(task.stageId)!;
+    const { user } = await openApp('/projects', FOUNDER);
+    await waitFor(() => expect(kindCards().length).toBeGreaterThan(0), LONG);
+    await reveal(user, task.id);
+    const before = eventsOf(task.id).length;
+
+    layOutKinds(card(task.id)!);
+    drag(card(task.id)!, kindColumn('client'));
+    expect(await screen.findByText(`${board.name} has no “Client approval” stage`)).toBeInTheDocument();
+    expect(screen.getByText(`“${task.title}” stays in ${from.name}.`)).toBeInTheDocument();
+    expect(taskNow(task.id).stageId).toBe(task.stageId);
+    expect(eventsOf(task.id)).toHaveLength(before);
+    expect(kindColumn(from.kind).contains(card(task.id))).toBe(true);
+
+    // The menu on the card names the board, and offers that board's stages by their own names.
+    const next = nextStage(task, stages)!;
+    await user.click(within(card(task.id)!).getByRole('button', { name: 'Move to another stage' }));
+    expect(await screen.findByText(`Move to, on ${board.name}`)).toBeInTheDocument();
+    const offered = screen.getAllByRole('menuitem').map((el) => el.textContent ?? '');
+    for (const st of stages.filter((x) => x.id !== task.stageId)) expect(offered.some((x) => x.includes(st.name)), st.name).toBe(true);
+    expect(offered.some((x) => x.includes('Client approval'))).toBe(false);
+    await user.click(screen.getByRole('menuitem', { name: next.name }));
+    await waitFor(() => expect(taskNow(task.id).stageId).toBe(next.id));
+    await waitFor(() => expect(within(card(task.id)!).getByTitle(`Stage: ${next.name}`)).toBeInTheDocument());
+    expect(kindColumn(next.kind).contains(card(task.id))).toBe(true);
+  });
+
+  it('a designer is shown only her boards as tabs and their cards, and a move menu only on her own', async () => {
     await openApp('/projects', 'u_anjali');
     const v = currentView();
-    await waitFor(() => expect(laneNames()).toEqual(['Design lane', 'Posters lane']), LONG);
-    const shown = [...document.querySelectorAll<HTMLElement>('[data-stage] [data-task]')];
+    await waitFor(() => expect(tabIds()).toEqual(['all', 'b_design', 'b_posters']), LONG);
+    // Her boards have no "Scheduled" stage, so there is no such column.
+    expect(kindsOnPage()).toEqual(['todo', 'active', 'review', 'client', 'done']);
+    const shown = kindCards();
     expect(shown.length).toBeGreaterThan(10);
     const seen = new Set(v.tasks.map((t) => t.id));
     for (const el of shown) {
@@ -953,30 +1106,32 @@ describe('all boards as a kanban', () => {
     expect(shown.some((el) => within(el).queryByRole('button', { name: 'Move to another stage' }))).toBe(true);
     expect(screen.queryByRole('button', { name: 'New task' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Export these tasks as a spreadsheet' })).not.toBeInTheDocument();
-    // She cannot hand work out, so the lane offers to show what is unassigned, not to assign it.
+    // She cannot hand work out, so the page offers to show what is unassigned, not to assign it.
     expect(screen.queryByRole('button', { name: /^Assign \d+ unassigned$/ })).not.toBeInTheDocument();
   });
 
-  it('assigns unassigned work from a lane’s tray, and folds a lane out of the way', async () => {
+  it('assigns unassigned work from one tray for every board, opened from the line above the columns', async () => {
     const { v, task } = pick(FOUNDER, (x, t) => t.boardId === 'b_posters' && inDecember(t) && x.kindOf(t.stageId) !== 'done' && !t.steps.find((s) => !s.doneAt)?.userId && t.steps.length > 0);
     const to = v.activeMembers.find((mm) => mm.boardIds.includes('b_posters'))!;
+    const n = boardCards(monthRows(v, parseQuery(v, new URLSearchParams()))).filter((r) => r.info.unassigned).length;
+    expect(n).toBeGreaterThan(1);
     const { user } = await openApp('/projects', FOUNDER);
-    const lane = await region('Posters lane');
-    expect(screen.queryByRole('region', { name: 'Unassigned on Posters' })).not.toBeInTheDocument();
-    await user.click(within(lane).getByRole('button', { name: /^Assign \d+ unassigned$/ }));
-    const tray = await region('Unassigned on Posters');
+    const button = await screen.findByRole('button', { name: `Assign ${n} unassigned` }, LONG);
+    expect(button).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('region', { name: 'Unassigned' })).not.toBeInTheDocument();
+    await user.click(button);
+    const tray = await region('Unassigned');
+    const all = within(tray).queryByRole('button', { name: `Show all ${n}` });
+    if (all) await user.click(all);
     const item = within(tray).getByRole('button', { name: task.title }).closest('li')!;
     await user.click(within(item).getByRole('combobox', { name: 'Assign' }));
-    await user.click(await screen.findByRole('option', { name: new RegExp(v.name(to.userId)) }));
+    await user.click(await screen.findByRole('option', { name: new RegExp(esc(v.name(to.userId))) }));
     await waitFor(() => expect(taskNow(task.id).steps.find((s) => !s.doneAt)!.userId).toBe(to.userId));
-    expect(noticesFor(to.userId, task.id).map((n) => n.title)).toContain(`Assigned to you: ${task.title}`);
-
-    expect(lane.querySelector('[data-stage]')).not.toBeNull();
-    await user.click(within(lane).getByRole('button', { name: 'Hide the Posters columns' }));
-    expect(lane.querySelector('[data-stage]')).toBeNull();
-    expect(within(lane).getByRole('button', { name: 'Show the Posters columns' })).toHaveAttribute('aria-expanded', 'false');
-    // The other lanes are untouched.
-    expect(screen.getByRole('region', { name: 'Video lane' }).querySelector('[data-stage]')).not.toBeNull();
+    expect(noticesFor(to.userId, task.id).map((x) => x.title)).toContain(`Assigned to you: ${task.title}`);
+    // One fewer to hand out, and the same button puts the tray away.
+    await user.click(await screen.findByRole('button', { name: `Hide ${n - 1} unassigned` }));
+    expect(screen.queryByRole('region', { name: 'Unassigned' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: `Assign ${n - 1} unassigned` })).toHaveAttribute('aria-expanded', 'false');
   });
 
   it('says where dropped work is, since a board has no stage for it, and hands over to the list', async () => {
@@ -1001,78 +1156,302 @@ describe('all boards as a kanban', () => {
     expect(offCards).toBeGreaterThan(0);
     expect(await screen.findByRole('note', undefined, LONG)).toHaveTextContent(`${offCards} dropped tasks match these filters and are not on the board`);
     expect(screen.getByText(`December 2026 · ${c.carried.length} tasks match`)).toBeInTheDocument();
-    expect(document.querySelectorAll('[data-stage] [data-task]').length).toBeGreaterThan(0);
-    for (const el of document.querySelectorAll<HTMLElement>('[data-stage] [data-task]')) expect(taskNow(el.dataset.task!).workMonth < '2026-12').toBe(true);
+    expect(kindCards().length).toBeGreaterThan(0);
+    for (const el of kindCards()) expect(taskNow(el.dataset.task!).workMonth < '2026-12').toBe(true);
+    // "Carried in" is one of the rarer states, so it shows as chosen under "More".
+    expect(within(chips()).getByRole('combobox', { name: 'More: Carried in' })).toBeInTheDocument();
   });
 
-  it('Reform Media’s own month: three lanes for the operations manager, one for a team lead and a designer, and the quiet boards named once', async () => {
-    const reform = async () => {
-      await initStore({ seed: () => ({ tables: buildReform(TODAY, NOW), seededFor: TODAY }), persist: false, fresh: true });
-      runJobs();
-    };
-    await reform();
+  it('Reform Media’s own month: every board a tab, the month under the kinds of stage, and one place to hand out what has no owner', async () => {
+    await loadReform();
     await openApp('/projects', 'u_fasna');
-    await waitFor(() => expect(laneNames()).toEqual(['Social media lane', 'Video lane', 'Posters lane']), LONG);
+    const v = currentView();
+    const boards = visibleBoards(v);
+    await waitFor(() => expect(tabIds()).toEqual(['all', ...boards.map((b) => b.id)]), LONG);
+    expect(everyBoardOnTabs()).toEqual(['Design', 'PR', 'Posters', 'Social media', 'Strategy', 'Video', 'Web & SEO']);
     expect(screen.getByText('December 2026 · 160 tasks')).toBeInTheDocument();
     expect(screen.getByLabelText('Month summary')).toHaveTextContent('December 2026: 160 planned · 0 delivered · 160 open · 0 late · 0 dropped · nothing carried in');
     expect(screen.queryByRole('note')).not.toBeInTheDocument();
-    const video = screen.getByRole('region', { name: 'Video lane' });
-    expect(video).toHaveTextContent('0 of 68 done');
-    expect(video).toHaveTextContent('68 open · 0 late · 0 with the client');
-    expect(within(video).getByRole('button', { name: 'Assign 68 unassigned' })).toBeInTheDocument();
-    expect(within(video).getByRole('group', { name: 'Brief: 68 cards' })).toBeInTheDocument();
-    // Four boards have nothing this month: one line, not four empty panels.
-    const quiet = screen.getByLabelText('Boards with no cards');
-    expect(quiet).toHaveTextContent('Nothing for December 2026 on');
-    expect(within(quiet).getAllByRole('link').map((a) => a.textContent)).toEqual(['Design', 'PR', 'Web & SEO', 'Strategy']);
+    // A tab says how much is still to do on its board. A board with nothing this month is still a tab, and says so.
+    const byName = (name: string) => boards.find((b) => b.name === name)!;
+    expect(tab('all')).toHaveTextContent(/^All boards160 still not done$/);
+    expect(tab(byName('Video').id)).toHaveTextContent(/^Video68 still not done$/);
+    expect(tab(byName('Video').id).title).toContain('Video: 0 of 68 done · 68 open · 0 late · 0 with the client');
+    expect(tab(byName('Video').id).title).toContain('nothing carried in');
+    expect(tab(byName('Design').id)).toHaveTextContent(/^Design$/);
+    expect(tab(byName('Design').id).title).toBe('Design: nothing in December');
+
+    // The month has just been set up: all 160 stand under "To do", whatever each board calls its first stage.
+    const cards = boardCards(monthRows(v, parseQuery(v, new URLSearchParams())));
+    expect(cards.filter((c) => c.info.kind === 'todo')).toHaveLength(160);
+    expect(screen.getByRole('group', { name: 'To do: 160 cards' })).toBeInTheDocument();
+    expect(within(kindColumn('todo')).getByRole('button', { name: 'Show 30 more of 130' })).toBeInTheDocument();
+    for (const el of kindCards()) {
+      const t = taskNow(el.dataset.task!);
+      const place = el.querySelector<HTMLElement>('[data-place]')!;
+      expect(place).toHaveTextContent(v.board(t.boardId)!.name);
+      expect(within(place).getByTitle(`Stage: ${v.stage(t.stageId)!.name}`)).toBeInTheDocument();
+    }
+    // Nobody has been given anything yet: one button for all of it, and the quick filters count the same month.
+    expect(screen.getByRole('button', { name: 'Assign 160 unassigned' })).toBeInTheDocument();
+    expect(chipCount('Still not done')).toBe(160);
+    expect(chipCount('Overdue')).toBe(0);
+    expect(chipCount('Pending from last month')).toBe(0);
+    expect(chipCount('Unassigned')).toBe(160);
     closeApp();
 
     // The list of the same month: the figures, and no sentence repeating them.
-    const { user } = await openApp('/projects?view=list', 'u_fasna');
+    const { user, url } = await openApp('/projects?view=list', 'u_fasna');
     const box = await summary();
     expect(figure(box, 'Planned')).toBe(160);
     expect(figure(box, 'Unassigned')).toBe(160);
     expect(figure(box, 'Carried in')).toBe(0);
     expect(box.querySelector('p')).toBeNull();
-    // A chip for each board with work in the month, and the four with none named once, as on the kanban.
-    expect(stripBoards()).toEqual({ chips: ['Social media', 'Video', 'Posters'], quiet: ['Design', 'PR', 'Web & SEO', 'Strategy'] });
-    expect(within(screen.getByRole('list', { name: 'Boards' })).getAllByRole('listitem')[1]).toHaveTextContent('0/68');
-    expect(screen.getByLabelText('Boards with no tasks')).toHaveTextContent('Nothing for December 2026 on');
-    // Narrowing to an empty board keeps its chip, which is how the filter comes off again.
-    await user.click(screen.getByRole('combobox', { name: 'Board' }));
-    await user.click(await screen.findByRole('option', { name: 'Design' }));
-    await waitFor(() => expect(stripBoards()).toEqual({ chips: ['Design', 'Social media', 'Video', 'Posters'], quiet: ['PR', 'Web & SEO', 'Strategy'] }));
-    const design = within(screen.getByRole('list', { name: 'Boards' })).getAllByRole('listitem')[0];
-    expect(design).toHaveTextContent('nothing in December');
-    await user.click(within(design).getByRole('button', { name: 'Design' }));
-    await waitFor(() => expect(stripBoards().chips).toEqual(['Social media', 'Video', 'Posters']));
     // Rows read client by client, each line in its own count.
     const firstRows = rowsIn(await region('December 2026: its own work')).map((r) => taskNow(r.dataset.task!));
     const names = firstRows.map((t) => tables().clients.find((c) => c.id === t.clientId)!.name);
     expect(names).toEqual([...names].sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase())));
     expect(new Set(names).size).toBeLessThan(4);
+    // The same tabs stand over the list, and an empty board's tab opens that board, still as a list.
+    expect(tabIds()).toEqual(['all', ...boards.map((b) => b.id)]);
+    const design = byName('Design');
+    await user.click(tab(design.id));
+    await waitFor(() => expect(url()).toBe(`/projects/board/${design.slug}?view=list`));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Design' }, LONG)).toBeInTheDocument();
+    expect(tab(design.id)).toHaveAttribute('aria-current', 'page');
     closeApp();
 
     await openApp('/projects', 'u_shifana');
-    await waitFor(() => expect(laneNames()).toEqual(['Video lane']), LONG);
-    expect(screen.queryByLabelText('Boards with no cards')).not.toBeInTheDocument();
+    await waitFor(() => expect(everyBoardOnTabs()).toEqual(['Video']), LONG);
     expect(screen.getByText('December 2026 · 68 tasks')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Assign 68 unassigned' })).toBeInTheDocument();
     closeApp();
 
     await openApp('/projects', 'u_vipin');
-    await waitFor(() => expect(laneNames()).toEqual(['Posters lane']), LONG);
-    expect(within(screen.getByLabelText('Boards with no cards')).getAllByRole('link').map((a) => a.textContent)).toEqual(['Design']);
+    await waitFor(() => expect(everyBoardOnTabs()).toEqual(['Design', 'Posters']), LONG);
     // Nothing is his yet: no card offers a move, and the unassigned work is shown, not his to hand out.
     expect(screen.queryByRole('button', { name: 'Move to another stage' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Show 58 unassigned' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'New task' })).not.toBeInTheDocument();
   });
+
+  it('Reform Media starts with favourite views of the work and of each client, counted for whoever is looking', async () => {
+    await loadReform();
+    const { user, url } = await openApp('/projects', 'u_fasna');
+    const v = currentView();
+    await waitFor(() => expect(tabIds().length).toBeGreaterThan(1), LONG);
+    const favourite = (name: string) => screen.getByRole('link', { name: new RegExp(`^${esc(name)}\\s*\\d+$`) });
+    const work: Array<[string, string]> = [
+      ['Overdue', 'state=late'],
+      ['Coming up', 'state=soon'],
+      ['Still not done', 'state=open'],
+      ['Pending from last month', 'state=pending'],
+    ];
+    for (const [name, query] of work) {
+      expect(favourite(name)).toHaveAttribute('href', `/projects?${query}`);
+      expect(favourite(name)).toHaveTextContent(new RegExp(`${esc(name)}${matching(v, query)}$`));
+    }
+    expect(favourite('Still not done')).toHaveTextContent(/160$/);
+    const clients = tables().clients.filter((c) => c.tenantId === v.tenant.id);
+    expect(clients).toHaveLength(9);
+    for (const c of clients) {
+      expect(favourite(c.name)).toHaveAttribute('href', `/projects?client=${c.id}`);
+      expect(favourite(c.name)).toHaveTextContent(new RegExp(`${matching(v, `client=${c.id}`)}$`));
+    }
+    // A favourite is the page with its filter on: the same chip is pressed, and the same number matches.
+    await user.click(favourite('Coming up'));
+    await waitFor(() => expect(url()).toBe('/projects?state=soon'));
+    expect(chip('Coming up')).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByText(`December 2026 · ${tasksWord(matching(v, 'state=soon'))} match`)).toBeInTheDocument();
+    closeApp();
+
+    // The same views for someone who sees less: each counts what is theirs to see.
+    await openApp('/projects', 'u_vipin');
+    const his = currentView();
+    await waitFor(() => expect(tabIds().length).toBeGreaterThan(1), LONG);
+    expect(matching(his, 'state=open')).toBeLessThan(160);
+    expect(favourite('Still not done')).toHaveTextContent(new RegExp(`Still not done${matching(his, 'state=open')}$`));
+  });
+});
+
+describe('quick filters', () => {
+  it('each is a click on and a click off, kept in the address, and leaves the rows its number promised', async () => {
+    const { user, url } = await openApp('/projects?view=list', FOUNDER);
+    await summary();
+    const v = currentView();
+    const f = facts('2026-12');
+    const until = addDays(TODAY, SOON_DAYS);
+    const kind = (t: Task) => v.kindOf(t.stageId);
+    // What each should count, worked out here from the stored tasks alone: the month's own work and what was carried into it.
+    const live = [...f.own, ...f.carried].filter(open);
+    const want: Record<string, Task[]> = {
+      open: live,
+      late: live.filter((t) => t.dueOn < TODAY && kind(t) !== 'scheduled'),
+      soon: live.filter((t) => t.dueOn >= TODAY && t.dueOn <= until && kind(t) !== 'scheduled'),
+      pending: f.carried.filter(open),
+      unassigned: live.filter((t) => isUnassigned(t, kind(t))),
+    };
+    for (const state of ['late', 'soon', 'pending', 'unassigned']) expect(want[state].length, state).toBeGreaterThan(0);
+    expect(want.soon.length).toBeLessThan(want.open.length);
+    expect(QUICK_STATES.map((x) => STATE_LABEL[x.state])).toEqual(['Still not done', 'Overdue', 'Coming up', 'Pending from last month', 'Unassigned']);
+    expect(within(chips()).getAllByRole('button').map((b) => (b.textContent ?? '').replace(/\d+$/, ''))).toEqual(['Still not done', 'Overdue', 'Coming up', 'Pending from last month', 'Unassigned']);
+
+    for (const { state } of QUICK_STATES) {
+      const label = STATE_LABEL[state];
+      const n = want[state].length;
+      const ids = new Set(want[state].map((t) => t.id));
+      expect(chipCount(label), label).toBe(n);
+      expect(chip(label)).toHaveAttribute('aria-pressed', 'false');
+      await user.click(chip(label));
+      await waitFor(() => expect(url()).toBe(`/projects?view=list&state=${state}`));
+      expect(chip(label)).toHaveAttribute('aria-pressed', 'true');
+      // Only one is on at a time, the number on it does not move, and the page lists that many.
+      expect(within(chips()).getAllByRole('button', { pressed: true })).toHaveLength(1);
+      expect(chipCount(label), label).toBe(n);
+      expect(await screen.findByText(`December 2026 · ${tasksWord(n)} match`)).toBeInTheDocument();
+      expect(matching(v, `state=${state}`), label).toBe(n);
+      const rows = [...document.querySelectorAll<HTMLElement>('tr[data-task]')];
+      expect(rows.length, label).toBeGreaterThan(0);
+      for (const r of rows) expect(ids.has(r.dataset.task!), `${label}: ${taskNow(r.dataset.task!).title}`).toBe(true);
+      await user.click(chip(label));
+      await waitFor(() => expect(url()).toBe('/projects?view=list'));
+      expect(chip(label)).toHaveAttribute('aria-pressed', 'false');
+    }
+  }, 60_000);
+
+  it('“Coming up” is what falls due in the next week, on All boards and on a board, and says so when nothing does', async () => {
+    const until = addDays(TODAY, SOON_DAYS);
+    const { user, url } = await openApp('/projects?state=soon', FOUNDER);
+    const v = currentView();
+    const n = matching(v, 'state=soon');
+    expect(await screen.findByText(`December 2026 · ${tasksWord(n)} match`, undefined, LONG)).toBeInTheDocument();
+    expect(chip('Coming up')).toHaveAttribute('aria-pressed', 'true');
+    expect(chipCount('Coming up')).toBe(n);
+    await waitFor(() => expect(kindCards().length).toBeGreaterThan(0));
+    for (const el of kindCards()) {
+      const t = taskNow(el.dataset.task!);
+      expect(open(t) && t.dueOn >= TODAY && t.dueOn <= until, `${t.title} due ${t.dueOn}`).toBe(true);
+    }
+    // Finished work is not coming up, and neither is work that only waits for its publish time.
+    expect(kindColumn('done').querySelector('[data-task]')).toBeNull();
+    expect(kindColumn('scheduled').querySelector('[data-task]')).toBeNull();
+    // Work an earlier month left open counts when it falls due this week.
+    const carriedSoon = monthRows(v, parseQuery(v, new URLSearchParams('state=soon'))).carried;
+    for (const r of carriedSoon) expect(r.task.workMonth < '2026-12' && open(r.task) && r.task.dueOn >= TODAY).toBe(true);
+
+    // The filter follows to a board through its tab.
+    const onBoard = matching(v, 'state=soon', 'b_posters');
+    expect(onBoard).toBeGreaterThan(0);
+    await user.click(tab('b_posters'));
+    await waitFor(() => expect(url()).toBe('/projects/board/posters?state=soon'));
+    expect(await screen.findByText(`December 2026 · ${cardsWord(onBoard)} match`, undefined, LONG)).toBeInTheDocument();
+    expect(chip('Coming up')).toHaveAttribute('aria-pressed', 'true');
+    const onPage = [...document.querySelectorAll<HTMLElement>('[data-stage] [data-task]')];
+    expect(onPage.length).toBeGreaterThan(0);
+    expect(onPage.length).toBeLessThanOrEqual(onBoard);
+    for (const el of onPage) {
+      const t = taskNow(el.dataset.task!);
+      expect(t.boardId === 'b_posters' && open(t) && t.dueOn >= TODAY && t.dueOn <= until, t.title).toBe(true);
+    }
+    closeApp();
+
+    // A month with nothing falling due says that, not just that nothing matches.
+    await openApp('/projects?state=soon&month=2025-01', FOUNDER);
+    expect(await screen.findByText('Nothing is due in the next 7 days', undefined, LONG)).toBeInTheDocument();
+    expect(screen.getByText(/^No open task of January 2025 falls due between today and /)).toBeInTheDocument();
+    closeApp();
+    await openApp('/projects?state=soon&month=2025-01&view=list', FOUNDER);
+    expect(await screen.findByText('Nothing is due in the next 7 days', undefined, LONG)).toBeInTheDocument();
+  });
+
+  it('“Pending from last month” is what earlier months left undone and nothing else, and says so when there is none', async () => {
+    const f = facts('2026-12');
+    const still = f.carried.filter(open);
+    expect(still.length).toBeGreaterThan(2);
+    expect(still.length).toBeLessThan(f.carriedIn);
+    await openApp('/projects?view=list&state=pending', FOUNDER);
+    const carried = await region('Carried in from earlier months');
+    expect(within(carried).getByText(new RegExp(`^${still.length} tasks · still not done · open when December 2026 began`))).toBeInTheDocument();
+    // December's own work is not pending from anywhere, so its list is not there at all.
+    expect(screen.queryByRole('region', { name: 'December 2026: its own work' })).not.toBeInTheDocument();
+    expect(screen.getByText(`December 2026 · ${still.length} tasks match`)).toBeInTheDocument();
+    expect(rowsIn(carried).length).toBeGreaterThan(0);
+    for (const r of rowsIn(carried)) {
+      const t = taskNow(r.dataset.task!);
+      expect(t.workMonth < '2026-12' && open(t), t.title).toBe(true);
+    }
+    closeApp();
+
+    // As cards: each flagged with the month it came from, and nothing dropped to speak of.
+    await openApp('/projects?state=pending', FOUNDER);
+    await waitFor(() => expect(kindCards()).toHaveLength(still.length), LONG);
+    for (const el of kindCards()) expect(within(el).getByText(/^From (November|October)$/)).toBeInTheDocument();
+    expect(screen.queryByRole('note')).not.toBeInTheDocument();
+    closeApp();
+
+    // With another filter on, the words say the answer is for that filter.
+    await openApp('/projects?state=pending&q=zzqqxx', FOUNDER);
+    expect(await screen.findByText('Nothing was carried in from November', undefined, LONG)).toBeInTheDocument();
+    expect(screen.getByText(/That is with the other filters on: take one off to look wider\.$/)).toBeInTheDocument();
+    closeApp();
+
+    // Reform's first month has nothing behind it, and nothing overdue yet.
+    await loadReform();
+    await openApp('/projects?state=pending', 'u_fasna');
+    expect(await screen.findByText('Nothing was carried in from November', undefined, LONG)).toBeInTheDocument();
+    expect(screen.getByText('No task of an earlier month was still open when December began.')).toBeInTheDocument();
+    closeApp();
+    await openApp('/projects?view=list&state=late', 'u_fasna');
+    expect(await screen.findByText('Nothing is overdue', undefined, LONG)).toBeInTheDocument();
+    expect(screen.getByText('No open task of December 2026 is past its due date.')).toBeInTheDocument();
+  });
+
+  it('says why a state shows nothing in words of its own, and says nothing when no state is chosen', () => {
+    signInAs(FOUNDER);
+    const v = currentView();
+    const at = (query: string) => monthRows(v, parseQuery(v, new URLSearchParams(query)));
+    expect(emptyWords(at(''), TODAY)).toBeNull();
+    expect(emptyWords(at('q=zzqqxx'), TODAY)).toBeNull();
+    // Work was carried in, and none of it is left: the words say what became of it.
+    const pending = at('state=pending');
+    expect(emptyWords({ ...pending, carry: { ...pending.carry, total: 5, cleared: 3, dropped: 2, stillOpen: 0 } }, TODAY)).toEqual({ title: 'Nothing from earlier months is still pending', body: '5 carried in: 3 finished in December, 2 dropped.' });
+    expect(emptyWords(at('state=open'), TODAY)?.title).toBe('Nothing is left to do for December 2026');
+    expect(emptyWords(at('state=unassigned'), TODAY)).toEqual({ title: 'Every task has someone on it', body: 'Nothing is waiting for an owner.' });
+    expect(emptyWords(at('state=waiting&client=c_02'), TODAY)).toEqual({ title: 'Nothing is with the client', body: 'No task of December 2026 is waiting on a client’s answer. That is with the other filters on: take one off to look wider.' });
+    expect(emptyWords(at('state=done&month=2026-11'), TODAY)?.title).toBe('Nothing is finished yet for November 2026');
+    expect(emptyWords(at('state=dropped'), TODAY)?.title).toBe('Nothing was dropped');
+    expect(emptyWords(at('state=carried'), TODAY)?.title).toBe('Nothing was carried in from November');
+  });
+
+  it('keeps the rarer states under “More”, and a figure of the month sets the same filter the chips show', async () => {
+    const { user, url } = await openApp('/projects?view=list&state=late', FOUNDER);
+    await summary();
+    expect(chip('Overdue')).toHaveAttribute('aria-pressed', 'true');
+    // The old State dropdown is gone: there is one place a state is chosen.
+    expect(screen.queryByRole('combobox', { name: /^State/ })).not.toBeInTheDocument();
+    await user.click(within(chips()).getByRole('combobox', { name: 'More' }));
+    for (const name of ['Waiting on client', 'Done', 'Dropped', 'Carried in']) expect(await screen.findByRole('option', { name })).toBeInTheDocument();
+    await user.click(screen.getByRole('option', { name: 'Done' }));
+    await waitFor(() => expect(url()).toBe('/projects?view=list&state=done'));
+    expect(chip('Overdue')).toHaveAttribute('aria-pressed', 'false');
+    expect(within(chips()).queryAllByRole('button', { pressed: true })).toHaveLength(0);
+    expect(within(chips()).getByRole('combobox', { name: 'More: Done' })).toBeInTheDocument();
+    await user.click(within(await summary()).getByRole('button', { name: /^Open/ }));
+    await waitFor(() => expect(url()).toBe('/projects?view=list&state=open'));
+    expect(chip('Still not done')).toHaveAttribute('aria-pressed', 'true');
+    expect(within(chips()).getByRole('combobox', { name: 'More' })).toBeInTheDocument();
+    // The chips stand over a board's own page too, counting that board.
+    closeApp();
+    await openApp('/projects/board/posters', FOUNDER);
+    const v = currentView();
+    await waitFor(() => expect(document.querySelector('[data-stage]')).not.toBeNull(), LONG);
+    for (const { state } of QUICK_STATES) expect(chipCount(STATE_LABEL[state]), state).toBe(matching(v, `state=${state}`, 'b_posters'));
+  });
 });
 
 describe('many at once', () => {
   it('drops the picked tasks with one reason, and reassigns whose turn it is', async () => {
-    const { user } = await openApp('/projects?view=list&board=posters&state=open', FOUNDER);
+    const { user } = await openApp('/projects/board/posters?view=list&state=open', FOUNDER);
     const own = await region('December 2026: its own work');
     const ids = rowsIn(own)
       .slice(0, 3)
@@ -1102,7 +1481,7 @@ describe('many at once', () => {
 
   it('moves the picked tasks of one board to a stage together, and will not offer it across boards', async () => {
     const stages = currentViewAs(FOUNDER).stagesOf('b_posters');
-    const { user } = await openApp('/projects?view=list&board=posters&state=open', FOUNDER);
+    const { user } = await openApp('/projects/board/posters?view=list&state=open', FOUNDER);
     const own = await region('December 2026: its own work');
     const shown = rowsIn(own).map((r) => taskNow(r.dataset.task!));
     const from = stages.slice(0, 2).find((st) => shown.filter((t) => t.stageId === st.id).length >= 2)!;
@@ -1133,13 +1512,13 @@ describe('many at once', () => {
     const v = currentView();
     const m = monthRows(v, parseQuery(v, new URLSearchParams('owner=me&state=open')));
     const own = await region('December 2026: its own work');
-    expect(within(own).getByText(`${m.own.length} tasks · open only`)).toBeInTheDocument();
+    expect(within(own).getByText(`${m.own.length} tasks · still not done only`)).toBeInTheDocument();
     for (const r of rowsIn(own)) {
       const t = taskNow(r.dataset.task!);
       expect(open(t) && (t.steps.some((s) => s.userId === 'u_nihal') || t.helperIds.includes('u_nihal'))).toBe(true);
     }
     expect(screen.getByRole('combobox', { name: 'Person: Me' })).toBeInTheDocument();
-    expect(screen.getByRole('combobox', { name: 'State: Open' })).toBeInTheDocument();
+    expect(chip('Still not done')).toHaveAttribute('aria-pressed', 'true');
     await user.click(screen.getByRole('button', { name: 'Save view' }));
     const dialog = await screen.findByRole('dialog', { name: 'Save as a favourite view' });
     await user.clear(within(dialog).getByLabelText(/Name/));
@@ -1213,20 +1592,20 @@ describe('every page, for everyone who may open it', () => {
       const v = currentViewAs(seat);
       const boards = visibleBoards(v);
       expect(boards.length).toBeGreaterThan(0);
-      // All boards opens as a kanban: a lane for each board that has a card, and the rest named under them.
+      // All boards opens as a kanban: a tab for each of their boards, and the month's cards under the kinds of stage.
       const all = monthRows(v, parseQuery(v, new URLSearchParams()));
-      const withCards = new Set(boardCards(all).map((c) => c.task.boardId));
       await openApp('/projects', seat);
       expect(await screen.findByRole('heading', { level: 1, name: 'All boards' }, LONG)).toBeInTheDocument();
       expect(screen.getByRole('radio', { name: 'Kanban' })).toBeChecked();
-      await waitFor(() => expect(screen.getAllByRole('region', { name: / lane$/ })).toHaveLength(withCards.size), LONG);
-      expect(screen.getAllByRole('region', { name: / lane$/ }).map((el) => el.dataset.board)).toEqual(boards.filter((b) => withCards.has(b.id)).map((b) => b.id));
-      expect(document.querySelectorAll('[data-stage] [data-task]').length).toBeGreaterThan(0);
+      await waitFor(() => expect(tabIds()).toEqual(['all', ...boards.map((b) => b.id)]), LONG);
+      expect(kindCards().length).toBeGreaterThan(0);
+      for (const el of kindCards()) expect(boards.some((b) => b.id === taskNow(el.dataset.task!).boardId)).toBe(true);
+      expect(document.querySelector('[data-stage]')).toBeNull();
       expect(screen.getByLabelText('Month summary')).toHaveTextContent(`${all.book.planned} planned · ${all.book.delivered} delivered · ${all.book.open} open`);
       closeApp();
       await openApp('/projects?view=list', seat);
       expect(figure(await summary(), 'Planned')).toBe(v.tasks.filter((t) => t.workMonth === '2026-12').length);
-      expect(everyBoardOnStrip()).toEqual(boards.map((b) => b.name).sort());
+      expect(everyBoardOnTabs()).toEqual(boards.map((b) => b.name).sort());
       closeApp();
       for (const b of boards) {
         const m = monthRows(v, parseQuery(v, new URLSearchParams(), b.id));
@@ -1276,7 +1655,7 @@ describe('every page, for everyone who may open it', () => {
     await openApp('/projects', SEED.secondOwnerUserId, SECOND);
     expect(await screen.findByRole('heading', { level: 1, name: 'All boards' }, LONG)).toBeInTheDocument();
     for (const c of document.querySelectorAll<HTMLElement>('[data-task]')) expect(taskNow(c.dataset.task!).tenantId).toBe(SECOND);
-    for (const lane of screen.queryAllByRole('region', { name: / lane$/ })) expect(tables().boards.find((b) => b.id === lane.dataset.board)!.tenantId).toBe(SECOND);
+    for (const id of tabIds().filter((x) => x !== 'all')) expect(tables().boards.find((b) => b.id === id)!.tenantId).toBe(SECOND);
     closeApp();
     await openApp('/projects?view=list', SEED.secondOwnerUserId, SECOND);
     await summary();
@@ -1286,7 +1665,7 @@ describe('every page, for everyone who may open it', () => {
     for (const r of document.querySelectorAll<HTMLElement>('tr[data-task]')) expect(taskNow(r.dataset.task!).tenantId).toBe(SECOND);
     const theirs = new Set(tables().boards.filter((b) => b.tenantId === SECOND).map((b) => b.slug));
     const ours = tables().boards.filter((b) => b.tenantId === REFORM && !b.archivedAt);
-    expect(everyBoardOnStrip()).toEqual(v.activeBoards.map((b) => b.name).sort());
+    expect(everyBoardOnTabs()).toEqual(v.activeBoards.map((b) => b.name).sort());
     closeApp();
     const onlyOurs = ours.find((b) => !theirs.has(b.slug));
     if (onlyOurs) {

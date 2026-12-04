@@ -5,7 +5,7 @@
  * is never shown to a page that would refuse them.
  */
 import { BarChart3, Briefcase, Building2, KanbanSquare, Settings, Users, type LucideIcon } from 'lucide-react';
-import type { View } from '@/data';
+import { isLive, type View } from '@/data';
 import { canSeeBoard } from '@/data/select';
 import { canDecideLeave } from '@/domain/access';
 import { responsibleId } from '@/domain/tasks';
@@ -138,7 +138,8 @@ export const NAV: NavSection[] = [
     icon: Settings,
     items: () => [
       { to: '/settings/workspace', label: 'Workspace', show: (v) => v.can('settings.workspace') },
-      { to: '/settings/roles', label: 'People and roles', show: (v) => v.can('settings.roles') },
+      { to: '/settings/people', label: 'People and access', show: (v) => v.can('settings.roles') },
+      { to: '/settings/roles', label: 'Roles', show: (v) => v.can('settings.roles') },
       { to: '/settings/boards', label: 'Boards and stages', show: (v) => v.can('settings.boards') },
       { to: '/settings/catalogue', label: 'Services and packages', show: (v) => v.can('settings.catalogue') },
       { to: '/settings/leads', label: 'Lead pipeline and lists', show: (v) => v.can('settings.catalogue') },
@@ -157,7 +158,8 @@ export interface VisibleSection {
 
 /** The sections and pages this person can open. A section with no pages is left out. */
 export function visibleNav(v: View): VisibleSection[] {
-  return NAV.map((s) => ({ key: s.key, label: s.label, icon: s.icon, items: s.items(v).filter((i) => i.show(v)) })).filter((s) => s.items.length > 0);
+  // With a database behind the app, a page whose tables are not in it yet stays out of the list.
+  return NAV.map((s) => ({ key: s.key, label: s.label, icon: s.icon, items: s.items(v).filter((i) => i.show(v) && isLive(i.to)) })).filter((s) => s.items.length > 0);
 }
 
 /** Where a person lands: their dashboard if they have one, otherwise their own work. */
@@ -166,12 +168,18 @@ export function homeFor(v: View): string {
   const dash = nav.find((s) => s.key === 'dashboard');
   if (dash) return dash.items[0].to;
   const work = nav.find((s) => s.key === 'projects');
-  if (work) return work.items[0].to;
-  return nav[0]?.items[0].to ?? '/hr/people';
+  if (work) {
+    // Someone who looks after everybody's work and has no dashboard to land on starts at the boards, not at an empty "my work".
+    const boards = work.items.find((i) => i.to === '/projects');
+    if (boards && v.scope('tasks.view') === 'all' && !v.tasks.some((t) => !t.completedAt && !t.cancelledAt && responsibleId(t, v.kindOf(t.stageId)) === v.me)) return boards.to;
+    return work.items[0].to;
+  }
+  return nav[0]?.items[0].to ?? (isLive('/hr/people') ? '/hr/people' : '/projects');
 }
 
 /** May this person open this path? Used by the route guard. Paths outside the list (drawers, detail pages) follow their section. */
 export function canOpen(v: View, pathname: string): boolean {
+  if (!isLive(pathname)) return false;
   const items = NAV.flatMap((s) => s.items(v));
   // Longest matching prefix wins, so /clients/invoices/123 follows Invoices, not All clients.
   const hit = items.filter((i) => pathname === i.to || pathname.startsWith(`${i.to}/`)).sort((a, b) => b.to.length - a.to.length)[0];

@@ -1,5 +1,9 @@
 /**
- * People and roles: what each role can see and do, and who holds it.
+ * Roles: what each role can see and do, and who holds it.
+ *
+ * A role is a preset. Everyone who holds it shares its permissions, and a change to the role
+ * reaches all of them at once. What one person holds apart from their role is set on that
+ * person, in ./People.
  *
  * The rules the actions enforce are drawn here before anyone clicks: the owner role is
  * locked, nobody hands out more than they hold, a role in use cannot be deleted, and the
@@ -7,27 +11,28 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, Eye, Lock, Plus, ShieldCheck, Trash2, UserPlus } from 'lucide-react';
+import { Link, Navigate } from 'react-router-dom';
 import { useAct, useView, type View } from '@/data';
 import { deleteRole, saveRole, setPersonRole } from '@/data/actions';
-import { can, everything, isScoped, normalizePermissions, PERMISSION_GROUPS, PERMISSION_KEYS, permissionDef, ROLE_TEMPLATES, scopeOf, scopeRank, scopesOf, type PermissionGroup, type PermissionKey, type PermissionMap, type Scope } from '@/domain/permissions';
+import { can, customOver, everything, isScoped, normalizePermissions, PERMISSION_GROUPS, PERMISSION_KEYS, permissionDef, ROLE_TEMPLATES, scopeOf, scopeRank, scopesOf, type PermissionGroup, type PermissionKey, type PermissionMap, type Scope } from '@/domain/permissions';
 import type { Member, Role } from '@/domain/types';
 import { plural } from '@/lib/dates';
-import { cn, matches, sortBy } from '@/lib/util';
+import { cn, sortBy } from '@/lib/util';
 import { visibleNav } from '@/shell/nav';
 import { useQuery } from '@/shell/params';
-import { Banner, Button, Card, Combobox, confirm, EmptyState, Field, Icon, Input, Menu, PageHeader, Pagination, Pill, SearchInput, Segmented, Select, Switch, Table, Tabs, TBody, Td, Textarea, Th, THead, Toolbar, Tr, usePaged, Who } from '@/ui';
+import { Banner, Button, Card, Combobox, confirm, EmptyState, Field, Icon, Input, linkClass, LinkButton, Menu, PageHeader, Pill, Segmented, Select, Switch, Textarea, Who } from '@/ui';
 import { confirmDiscard, Explain, Section, useDraft, useUnsavedGuard } from './common';
 
 // ---------------------------------------------------------------- what a role holds
 
-const SCOPE_LABEL: Record<Scope, string> = { none: 'None', own: 'Own', team: 'Team', all: 'All' };
+export const SCOPE_LABEL: Record<Scope, string> = { none: 'None', own: 'Own', team: 'Team', all: 'All' };
 
 /** What everyone can do for themselves. A blank role starts from here. */
 const BASICS: PermissionMap = { 'attendance.view': 'own', 'leave.view': 'own', 'people.view': 'own', 'expenses.view': 'own' };
 
 type Full = Required<PermissionMap>;
 
-function levelOf(p: PermissionMap, key: PermissionKey): Scope {
+export function levelOf(p: PermissionMap, key: PermissionKey): Scope {
   return scopeOf({ system: null, permissions: p }, key);
 }
 
@@ -77,6 +82,12 @@ export function pagesFor(v: View, role: { system: Role['system']; permissions: P
 }
 
 const holdersOf = (v: View, roleId: string) => v.members.filter((m) => m.roleId === roleId);
+
+/** How many permissions this person holds apart from their role. */
+export function customCount(v: View, m: Member): number {
+  const role = v.role(m.roleId);
+  return role ? Object.keys(customOver(role, m.custom)).length : 0;
+}
 const activeOwners = (v: View) => v.members.filter((m) => m.status === 'active' && v.role(m.roleId)?.system === 'owner');
 
 /** Why this person's role cannot be changed to `to` (or at all, when `to` is null). Null when it can. */
@@ -96,7 +107,7 @@ export function roleChangeBlock(v: View, m: Member, to: Role | null): string | n
 
 // ---------------------------------------------------------------- changing a person's role
 
-function useGiveRole() {
+export function useGiveRole() {
   const v = useView();
   const run = useAct();
   const give = useCallback(
@@ -105,9 +116,10 @@ function useGiveRole() {
       const from = v.role(m.roleId);
       if (!to || to.id === m.roleId) return;
       const name = v.name(m.userId);
+      const own = customCount(v, m);
       const ok = await confirm({
         title: `Make ${name} ${/^[aeiou]/i.test(to.name) ? 'an' : 'a'} ${to.name}?`,
-        body: `${name} is ${from ? `${/^[aeiou]/i.test(from.name) ? 'an' : 'a'} ${from.name}` : 'without a role'} now. From their next click they will see and be able to do what ${to.name} allows, and nothing else. They are told about the change.`,
+        body: `${name} is ${from ? `${/^[aeiou]/i.test(from.name) ? 'an' : 'a'} ${from.name}` : 'without a role'} now. From their next click they will see and be able to do what ${to.name} allows, and nothing else.${own ? ` The ${plural(own, 'permission')} set for them alone ${own === 1 ? 'is' : 'are'} cleared.` : ''} They are told about the change.`,
         confirmLabel: 'Change role',
       });
       if (!ok) return;
@@ -118,7 +130,7 @@ function useGiveRole() {
   return Object.assign(give, { pending: run.pending });
 }
 
-function RoleSelect({ member }: { member: Member }) {
+export function RoleSelect({ member }: { member: Member }) {
   const v = useView();
   const give = useGiveRole();
   const fixed = roleChangeBlock(v, member, null);
@@ -139,20 +151,30 @@ function RoleSelect({ member }: { member: Member }) {
   );
 }
 
-function StatusPill({ status }: { status: Member['status'] }) {
+export function StatusPill({ status }: { status: Member['status'] }) {
   if (status === 'active') return null;
   return <Pill tone={status === 'invited' ? 'warn' : 'neutral'}>{status === 'invited' ? 'Invited' : 'Deactivated'}</Pill>;
 }
 
 // ---------------------------------------------------------------- the permission matrix
 
-interface RowLock {
+export interface RowLock {
   /** Nothing on this row can change. */
   locked: boolean;
   why?: string;
 }
 
-function PermissionRow({ k, value, onChange, lock }: { k: PermissionKey; value: Scope; onChange: (next: Scope | boolean) => void; lock: RowLock }) {
+interface PermissionRowProps {
+  k: PermissionKey;
+  value: Scope;
+  onChange: (next: Scope | boolean) => void;
+  lock: RowLock;
+  /** On a person's own permissions: what their role gives for this one. A row that differs is marked, and can be put back. */
+  baseline?: Scope;
+  onReset?: () => void;
+}
+
+export function PermissionRow({ k, value, onChange, lock, baseline, onReset }: PermissionRowProps) {
   const v = useView();
   const def = permissionDef(k);
   const owner = v.session.role.system === 'owner';
@@ -160,6 +182,7 @@ function PermissionRow({ k, value, onChange, lock }: { k: PermissionKey; value: 
   const over = scopeRank(value) > scopeRank(mine);
   const scoped = isScoped(k);
   const capped = !owner && scopesOf(k).some((s) => scopeRank(s) > scopeRank(mine));
+  const apart = baseline !== undefined && baseline !== value;
   const reason = lock.locked
     ? lock.why
     : capped
@@ -168,33 +191,47 @@ function PermissionRow({ k, value, onChange, lock }: { k: PermissionKey; value: 
         : `Your own role reaches “${SCOPE_LABEL[mine]}” here, so that is the most you can give.`
       : undefined;
   return (
-    <div className="grid grid-cols-[minmax(0,1fr)_300px] items-start gap-4 border-b border-line2 px-[18px] py-2.5 last:border-b-0" data-permission={k}>
-      <div className="min-w-0">
-        <div className="flex flex-wrap items-center gap-2 text-base font-medium">
-          {def.label}
-          {over ? <Pill tone="warn">Beyond your role</Pill> : null}
+    // The row answers to the room it is given, not the window: in a narrow card the control sits under its label.
+    <div className={cn('@container border-b border-line2 last:border-b-0', apart && 'bg-butter/40')} data-permission={k} data-apart={apart ? 'true' : undefined}>
+      <div className="grid grid-cols-1 items-start gap-x-4 gap-y-2 px-[18px] py-2.5 @lg:grid-cols-[minmax(0,1fr)_260px] @2xl:grid-cols-[minmax(0,1fr)_300px]">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2 text-base font-medium">
+            {def.label}
+            {apart ? <Pill tone="yellow">Their own</Pill> : null}
+            {over ? <Pill tone="warn">Beyond your role</Pill> : null}
+          </div>
+          <Explain>{def.help}</Explain>
         </div>
-        <Explain>{def.help}</Explain>
-      </div>
-      <div className="flex min-w-0 flex-col items-start gap-1">
-        {scoped ? (
-          <Segmented
-            size="sm"
-            aria-label={def.label}
-            value={value}
-            onChange={(s) => onChange(s)}
-            options={scopesOf(k).map((s) => ({ value: s, label: SCOPE_LABEL[s], disabled: lock.locked || (s !== value && scopeRank(s) > scopeRank(mine)) }))}
-          />
-        ) : (
-          <Switch aria-label={def.label} checked={value !== 'none'} disabled={lock.locked || (value === 'none' && mine === 'none')} onChange={(on) => onChange(on)} />
-        )}
-        <span className="text-xs text-ink2">{scoped ? levelWording(k, value) : value === 'none' ? 'Off' : 'On'}</span>
-        {reason ? (
-          <span className="flex items-start gap-1 text-xs text-ink3">
-            <Icon icon={Lock} size={11} className="mt-[2px] flex-none" />
-            {reason}
-          </span>
-        ) : null}
+        <div className="flex min-w-0 flex-col items-start gap-1">
+          {scoped ? (
+            <Segmented
+              size="sm"
+              aria-label={def.label}
+              value={value}
+              onChange={(s) => onChange(s)}
+              options={scopesOf(k).map((s) => ({ value: s, label: SCOPE_LABEL[s], disabled: lock.locked || (s !== value && scopeRank(s) > scopeRank(mine)) }))}
+            />
+          ) : (
+            <Switch aria-label={def.label} checked={value !== 'none'} disabled={lock.locked || (value === 'none' && mine === 'none')} onChange={(on) => onChange(on)} />
+          )}
+          <span className="text-xs text-ink2">{scoped ? levelWording(k, value) : value === 'none' ? 'Off' : 'On'}</span>
+          {apart ? (
+            <span className="flex flex-wrap items-center gap-x-2 text-xs text-ink3">
+              Their role gives: {scoped ? levelWording(k, baseline) : baseline === 'none' ? 'Off' : 'On'}
+              {onReset && !lock.locked ? (
+                <LinkButton tone="muted" className="text-xs" aria-label={`Put ${def.label} back to the role`} onClick={onReset}>
+                  Back to the role
+                </LinkButton>
+              ) : null}
+            </span>
+          ) : null}
+          {reason ? (
+            <span className="flex items-start gap-1 text-xs text-ink3">
+              <Icon icon={Lock} size={11} className="mt-[2px] flex-none" />
+              {reason}
+            </span>
+          ) : null}
+        </div>
       </div>
     </div>
   );
@@ -304,7 +341,7 @@ function RoleEditor({ role, from, onDirty, onSaved, onDeleted }: EditorProps) {
             <Input value={draft.name} disabled={isOwnerRole} placeholder="Such as Junior designer" onChange={(e) => set((d) => ({ ...d, name: e.target.value }))} />
           </Field>
           <Field label="What this role is for" hint="One line the next person setting up access will read.">
-            <Textarea rows={2} value={draft.description} disabled={isOwnerRole} onChange={(e) => set((d) => ({ ...d, description: e.target.value }))} />
+            <Textarea rows={3} value={draft.description} disabled={isOwnerRole} onChange={(e) => set((d) => ({ ...d, description: e.target.value }))} />
           </Field>
         </div>
       </Section>
@@ -329,7 +366,7 @@ function RoleEditor({ role, from, onDirty, onSaved, onDeleted }: EditorProps) {
         <div className="flex items-center gap-3 px-[18px] pt-[18px] pb-3">
           <div className="min-w-0 flex-1">
             <div className="text-md font-semibold">What this role can do</div>
-            <Explain>A switch is on or off. A reach goes None → Own → Team → All: how far the person sees beyond their own work.</Explain>
+            <Explain>Everyone who holds the role shares these. A switch is on or off. A reach goes None → Own → Team → All: how far the person sees beyond their own work.</Explain>
           </div>
         </div>
         {PERMISSION_GROUPS.map((group) => {
@@ -395,6 +432,11 @@ function RoleEditor({ role, from, onDirty, onSaved, onDeleted }: EditorProps) {
                     <Who name={v.name(m.userId)} tone={v.user(m.userId)?.tone} sub={m.title || undefined} />
                     <StatusPill status={m.status} />
                     {m.userId === v.me ? <Pill tone="ink">You</Pill> : null}
+                    {customCount(v, m) ? (
+                      <Link to={`/settings/people?person=${m.userId}`} className={linkClass({ tone: 'muted', className: 'text-xs' })}>
+                        plus {customCount(v, m)} of their own
+                      </Link>
+                    ) : null}
                   </div>
                   <RoleSelect member={m} />
                 </li>
@@ -422,7 +464,7 @@ function RoleEditor({ role, from, onDirty, onSaved, onDeleted }: EditorProps) {
                 return { value: m.userId, label: v.name(m.userId), sub: block ?? v.role(m.roleId)?.name, avatar: true, tone: v.user(m.userId)?.tone, disabled: !!block };
               })}
             />
-            <Explain className="min-w-0 flex-1">A person holds one role at a time: giving this one takes away the one they have.</Explain>
+            <Explain className="min-w-0 flex-1">A person holds one role at a time: giving this one takes away the one they have, and clears anything set for them alone.</Explain>
           </div>
         </Section>
       ) : null}
@@ -446,69 +488,11 @@ function RoleEditor({ role, from, onDirty, onSaved, onDeleted }: EditorProps) {
   );
 }
 
-// ---------------------------------------------------------------- people
-
-function PeopleTab() {
-  const v = useView();
-  const q = useQuery();
-  const text = q.get('q');
-  const holds = q.get('holds');
-  const rows = useMemo(
-    () =>
-      sortBy(
-        v.members.filter((m) => (!holds || m.roleId === holds) && (!text || matches(`${v.name(m.userId)} ${m.title} ${v.role(m.roleId)?.name ?? ''}`, text))),
-        (m) => (m.status === 'deactivated' ? 1 : 0),
-        (m) => v.name(m.userId),
-      ),
-    [v, text, holds],
-  );
-  const pg = usePaged(rows, 25);
-  return (
-    <>
-      <Toolbar>
-        <SearchInput value={text} onChange={(value) => q.set({ q: value })} placeholder="Search a name or title" aria-label="Search people" />
-        <Combobox variant="chip" label="Role" clearable value={holds || null} onChange={(id) => q.set({ holds: id })} options={v.roles.map((r) => ({ value: r.id, label: r.name }))} />
-      </Toolbar>
-      {rows.length ? (
-        <Card pad={false}>
-          <Table>
-            <THead>
-              <tr>
-                <Th>Person</Th>
-                <Th width={140}>Seat</Th>
-                <Th width={360}>Role</Th>
-              </tr>
-            </THead>
-            <TBody>
-              {pg.rows.map((m) => (
-                <Tr key={m.id}>
-                  <Td>
-                    <Who name={v.name(m.userId)} tone={v.user(m.userId)?.tone} sub={m.title || undefined} />
-                  </Td>
-                  <Td>{m.status === 'active' ? <span className="text-sm text-ink2">Active</span> : <StatusPill status={m.status} />}</Td>
-                  <Td wrap>
-                    <RoleSelect member={m} />
-                  </Td>
-                </Tr>
-              ))}
-            </TBody>
-          </Table>
-          <Pagination {...pg.props} noun="people" />
-        </Card>
-      ) : (
-        <EmptyState title="Nobody matches" body="Take a filter off to see everyone in the workspace." />
-      )}
-      <Explain>People are added, invited and deactivated in HR → People. This page only decides what each of them can see and do.</Explain>
-    </>
-  );
-}
-
 // ---------------------------------------------------------------- the page
 
 export default function Roles() {
   const v = useView();
   const q = useQuery();
-  const tab = q.get('tab') === 'people' ? 'people' : 'roles';
   const dirty = useRef(false);
   const onDirty = useCallback((d: boolean) => {
     dirty.current = d;
@@ -528,11 +512,14 @@ export default function Roles() {
 
   const templates = ROLE_TEMPLATES.filter((t) => t.system !== 'owner');
 
+  // The people list used to be a tab of this page: an old link to it lands on its own page.
+  if (q.get('tab') === 'people') return <Navigate to="/settings/people" replace />;
+
   return (
     <>
       <PageHeader
-        title="People and roles"
-        sub={`${plural(v.roles.length, 'role')} · ${plural(v.members.filter((m) => m.status !== 'deactivated').length, 'person', 'people')}`}
+        title="Roles"
+        sub={`${plural(v.roles.length, 'role')} · a role is a preset that everyone in it shares`}
         actions={
           <Menu
             width={280}
@@ -543,26 +530,20 @@ export default function Roles() {
             }
             items={[
               { heading: 'Start from a template' },
-              ...templates.map((t) => ({ label: t.name, onSelect: () => void go({ tab: null, role: 'new', from: t.key }) })),
+              ...templates.map((t) => ({ label: t.name, onSelect: () => void go({ role: 'new', from: t.key }) })),
               'separator' as const,
-              { label: 'Blank role', icon: ShieldCheck, onSelect: () => void go({ tab: null, role: 'new', from: 'blank' }) },
+              { label: 'Blank role', icon: ShieldCheck, onSelect: () => void go({ role: 'new', from: 'blank' }) },
             ]}
           />
         }
       />
-      <Tabs
-        aria-label="People and roles"
-        value={tab}
-        onChange={(next) => void go({ tab: next === 'people' ? 'people' : null, role: null, from: null, q: null, holds: null })}
-        tabs={[
-          { value: 'roles', label: 'Roles', count: v.roles.length },
-          { value: 'people', label: 'People', count: v.members.filter((m) => m.status !== 'deactivated').length },
-        ]}
-      />
-
-      {tab === 'people' ? (
-        <PeopleTab />
-      ) : (
+      <p className="-mt-1 max-w-[760px] text-sm text-ink2">
+        Change a role and everyone who holds it changes with it, from their next click. To give one person something their role does not have, or take something away from them alone, open them in{' '}
+        <Link to="/settings/people" className={linkClass({})}>
+          People and access
+        </Link>
+        .
+      </p>
         <div className="grid grid-cols-[264px_minmax(0,1fr)] items-start gap-4">
           <Card pad={false} className="sticky top-0">
             <ul aria-label="Roles" className="flex flex-col p-1.5">
@@ -613,7 +594,6 @@ export default function Roles() {
             <EmptyState title="No roles yet" body="Create one from a template to begin." />
           )}
         </div>
-      )}
     </>
   );
 }

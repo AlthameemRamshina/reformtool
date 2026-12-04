@@ -75,6 +75,11 @@ export function setNotifier(n: Notifier): void {
   notifier = n;
 }
 
+/** Tell the person about something that went wrong with nobody waiting on it (a change the database refused in the background). */
+export function reportProblem(message: string): void {
+  notifier.error(message);
+}
+
 /** What a finished action hands back: its result, or `true` for an action that returns nothing. */
 export type Ran<T> = [T] extends [void] ? true : T;
 

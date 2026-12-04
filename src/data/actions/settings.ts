@@ -1,11 +1,12 @@
 /**
  * Settings: the workspace, roles, boards and stages, and every list a tenant keeps.
  */
-import { normalizePermissions, PERMISSION_KEYS, permissionDef, scopeOf, scopeRank, type PermissionMap, type Scope } from '@/domain/permissions';
+import { can as roleCan, normalizePermissions, PERMISSION_KEYS, permissionDef, scopeOf, scopeRank, type PermissionMap, type Scope } from '@/domain/permissions';
 import type { BrandTheme, Currency, ID, LeadStage, LeaveType, NamedOption, Package, Role, Service, Shift, Stage, StageKind, StepRole, Tenant, TenantSettings } from '@/domain/types';
 import { isISODate } from '@/lib/dates';
 import { isWebLink, slugify } from '@/lib/util';
-import { act, type Ctx, type UserCtx } from '../ctx';
+import { act, asSystem, type Ctx, type UserCtx } from '../ctx';
+import { currentSession } from '../session';
 
 const HEX = /^#[0-9a-fA-F]{6}$/;
 
@@ -195,11 +196,65 @@ function roleForKind(kind: StageKind, wanted: StepRole | undefined): StepRole {
   return 'owner';
 }
 
-export const saveBoard = (input: { id?: ID; name: string; color: string; tint: string; leadId?: ID | null; template?: keyof typeof STAGE_TEMPLATES }) =>
+/**
+ * What a board holds and what points at it, counted across the whole workspace and not only
+ * the rows the asker can see: the figures an archive or a delete is decided on.
+ */
+export interface BoardUsage {
+  /** Every task that has ever been on it, finished and dropped ones included. */
+  tasks: number;
+  openTasks: number;
+  /** Clients whose plans, past or present, have a line on it. */
+  planClients: number;
+  /** Clients whose current plan still creates work on it. */
+  livePlanClients: number;
+  /** Packages with a line on it, archived ones included. */
+  packages: string[];
+  /** Services whose work lands on it. */
+  services: string[];
+  /** Open roles in hiring that name it. */
+  openings: number;
+  /** People on it who have not left. */
+  people: number;
+}
+
+function usageOf(c: Ctx, boardId: ID): BoardUsage {
+  const tasks = c.all('tasks').filter((t) => t.boardId === boardId);
+  const plans = c.all('planVersions');
+  const naming = plans.filter((p) => p.lines.some((l) => l.boardId === boardId));
+  const live = plans.filter((p) => p.lines.some((l) => l.boardId === boardId && l.count > 0) && !plans.some((q) => q.clientId === p.clientId && q.effectiveMonth > p.effectiveMonth));
+  return {
+    tasks: tasks.length,
+    openTasks: tasks.filter((t) => !t.completedAt && !t.cancelledAt).length,
+    planClients: new Set(naming.map((p) => p.clientId)).size,
+    livePlanClients: new Set(live.map((p) => p.clientId)).size,
+    packages: c
+      .all('packages')
+      .filter((p) => p.lines.some((l) => l.boardId === boardId))
+      .map((p) => p.name),
+    services: c
+      .all('services')
+      .filter((s) => s.boardId === boardId)
+      .map((s) => s.name),
+    openings: c.all('openings').filter((o) => o.boardId === boardId).length,
+    people: c.all('members').filter((m) => m.status !== 'deactivated' && m.boardIds.includes(boardId)).length,
+  };
+}
+
+/** Read-only: what a board holds, for the screen that offers to archive or delete it. Null when the viewer may not ask. */
+export function boardUsageFor(boardId: ID): BoardUsage | null {
+  const s = currentSession();
+  if (!s || !roleCan(s.role, 'settings.boards')) return null;
+  // A read through the tenant-bound context: nothing is written, so nothing is committed.
+  return asSystem(s.tenant.id, (c: Ctx) => (c.find('boards', boardId) ? usageOf(c, boardId) : null));
+}
+
+export const saveBoard = (input: { id?: ID; name: string; color: string; tint: string; leadId?: ID | null; template?: keyof typeof STAGE_TEMPLATES; peopleIds?: ID[] }) =>
   act((c: UserCtx) => {
     c.need('settings.boards');
     const name = input.name.trim();
     if (!name) c.invalid('Name the board.');
+    if (name.length > 40) c.invalid('Keep the board’s name to 40 characters: it has to fit the sidebar.');
     if (!HEX.test(input.color) || !HEX.test(input.tint)) c.invalid('Write the colours as #RRGGBB.');
     if (c.all('boards').some((b) => b.id !== input.id && !b.archivedAt && b.name.toLowerCase() === name.toLowerCase())) c.conflict(`A board called ${name} already exists.`);
     c.needPerson(input.leadId, 'board lead');
@@ -215,7 +270,14 @@ export const saveBoard = (input: { id?: ID; name: string; color: string; tint: s
     const row = c.add('boards', { name, slug, color: input.color, tint: input.tint, leadId: input.leadId ?? null, position: c.all('boards').reduce((n, b) => Math.max(n, b.position), 0) + 1, archivedAt: null });
     STAGE_TEMPLATES[input.template ?? 'approval'].stages.forEach((s, i) => c.add('stages', { boardId: row.id, name: s.name, kind: s.kind, role: s.role, main: !!s.main, estimateMin: s.estimateMin ?? 0, position: i + 1, archivedAt: null }));
     c.resetStages();
-    c.audit('settings', row.id, 'board_created', `Created the board ${name}`);
+    // A new board has no work on it yet, so whoever makes it may say who starts on it.
+    const people = [...new Set(input.peopleIds ?? [])];
+    for (const userId of people) {
+      const m = c.memberOf(userId);
+      if (!m || m.status === 'deactivated') c.invalid('One of those people is not an active member of this workspace.');
+      if (!m.boardIds.includes(row.id)) c.put('members', { ...m, boardIds: [...m.boardIds, row.id] });
+    }
+    c.audit('settings', row.id, 'board_created', `Created the board ${name}${people.length ? ` with ${people.length} ${people.length === 1 ? 'person' : 'people'} on it` : ''}`);
     return row;
   });
 
@@ -224,14 +286,39 @@ export const archiveBoard = (id: ID, archived: boolean) =>
     c.need('settings.boards');
     const before = c.get('boards', id, 'board');
     if (archived) {
-      const open = c.all('tasks').filter((t) => t.boardId === id && !t.completedAt && !t.cancelledAt).length;
-      if (open) c.invalid(`${before.name} still has ${open} open task${open === 1 ? '' : 's'}. Finish or drop them first.`);
-      const inPlans = c.all('planVersions').some((p) => p.lines.some((l) => l.boardId === id && l.count > 0) && !c.all('planVersions').some((q) => q.clientId === p.clientId && q.effectiveMonth > p.effectiveMonth));
-      if (inPlans) c.invalid(`A client’s plan still creates work on ${before.name}. Move those lines to another board first.`);
+      const u = usageOf(c, id);
+      if (u.openTasks) c.invalid(`${before.name} still has ${u.openTasks} open task${u.openTasks === 1 ? '' : 's'}. Finish or drop them first.`);
+      if (u.livePlanClients) c.invalid(`A client’s plan still creates work on ${before.name}. Move those lines to another board first.`);
+    } else if (c.all('boards').some((b) => b.id !== id && !b.archivedAt && b.name.toLowerCase() === before.name.toLowerCase())) {
+      c.conflict(`Another board is called ${before.name} now. Rename that one before restoring this.`);
     }
     const row = c.set('boards', id, { archivedAt: archived ? c.now : null });
     c.audit('settings', id, archived ? 'board_archived' : 'board_restored', `${archived ? 'Archived' : 'Restored'} the board ${before.name}`);
     return row;
+  });
+
+/**
+ * Delete a board for good. Only a board that has never held work and that nothing creates
+ * work on: one with any task, plan line or package line is archived instead, so no history
+ * is left pointing at nothing. What only points at it loosely is let go with it: its stages,
+ * the people on it, and the services and open roles that named it.
+ */
+export const deleteBoard = (id: ID) =>
+  act((c: UserCtx) => {
+    c.need('settings.boards');
+    const board = c.get('boards', id, 'board');
+    const u = usageOf(c, id);
+    if (u.tasks) c.invalid(`${board.name} has held ${u.tasks} task${u.tasks === 1 ? '' : 's'}, so it cannot be deleted. Archive it instead: its history stays whole.`);
+    if (u.planClients) c.invalid(`${u.planClients} client${u.planClients === 1 ? '’s plan names' : 's’ plans name'} ${board.name}, so it cannot be deleted. Archive it instead.`);
+    if (u.packages.length) c.invalid(`${u.packages.length === 1 ? 'The package' : 'The packages'} ${u.packages.join(', ')} ${u.packages.length === 1 ? 'has' : 'have'} lines on ${board.name}. Move those lines to another board first.`);
+    for (const s of c.all('services')) if (s.boardId === id) c.set('services', s.id, { boardId: null });
+    for (const o of c.all('openings')) if (o.boardId === id) c.set('openings', o.id, { boardId: null });
+    for (const m of c.all('members')) if (m.boardIds.includes(id)) c.put('members', { ...m, boardIds: m.boardIds.filter((b) => b !== id) });
+    c.delWhere('stages', (s) => s.boardId === id);
+    c.del('boards', id);
+    c.resetStages();
+    c.audit('settings', id, 'board_deleted', `Deleted the board ${board.name}`, { board, usage: u });
+    return { name: board.name, usage: u };
   });
 
 export const reorderBoards = (ids: ID[]) =>

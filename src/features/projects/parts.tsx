@@ -4,19 +4,19 @@
  * menu or pressed in the drawer, it asks the same questions).
  */
 import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
-import { CheckSquare, History, MessageSquareWarning, Sparkles } from 'lucide-react';
+import { CheckSquare, History, LayoutGrid, MessageSquareWarning, Sparkles } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useAct, useView, type View } from '@/data';
 import { moveTask, sendForApproval } from '@/data/actions';
-import type { TaskInfo } from '@/data/select';
+import { agencyMonth, type TaskInfo } from '@/data/select';
 import { canRunApproval } from '@/domain/access';
 import { stepAt } from '@/domain/tasks';
-import type { MonthKey, Stage, StageKind, Task, TaskStep } from '@/domain/types';
+import type { ID, MonthKey, Stage, StageKind, Task, TaskStep } from '@/domain/types';
 import { addMonths, fmtMonth, fmtMonthShort, monthName } from '@/lib/dates';
 import { cn, sortBy, uniq } from '@/lib/util';
 import { useQuery } from '@/shell/params';
-import { Avatar, Button, Combobox, Dialog, DueChip, Field, LinkButton, MonthPicker, Pill, SearchInput, Select, Spacer, Switch, Textarea, Toolbar, linkClass, type ComboOption } from '@/ui';
-import { FILTER_KEYS, ORIGIN_LABEL, ORIGINS, STATE_LABEL, STATES, visibleBoards, type MonthRows, type NotCreatedLine, type TaskQuery, type TaskRow, type TaskState } from './filter';
+import { Avatar, BoardChip, Button, Combobox, Dialog, Dot, DueChip, Field, LinkButton, MonthPicker, Pill, SearchInput, Select, Spacer, Switch, Tag, Textarea, Toolbar, linkClass, type ComboOption } from '@/ui';
+import { boardTabs, FILTER_KEYS, MORE_STATES, monthRows, notCreated, ORIGIN_LABEL, ORIGINS, QUICK_STATES, STATE_LABEL, stateMatches, visibleBoards, type MonthRows, type NotCreatedLine, type TaskQuery, type TaskRow, type TaskState } from './filter';
 
 // ---------------------------------------------------------------- small readings of a task
 
@@ -69,8 +69,12 @@ export function Marks({ row, month }: { row: TaskRow; month: MonthKey }) {
   );
 }
 
-/** What a card says about a task. The frame around it (drag, click) belongs to the board. */
-export function CardBody({ row, month }: { row: TaskRow; month: MonthKey }) {
+/**
+ * What a card says about a task. The frame around it (drag, click) belongs to the board.
+ * `place` adds the board and the stage it is in, for a board whose columns are not its stages.
+ * `end` sits at the far end of the last line: the card's own menu.
+ */
+export function CardBody({ row, month, place, end }: { row: TaskRow; month: MonthKey; place?: boolean; end?: ReactNode }) {
   const { task: t, info } = row;
   const ticked = t.checklist.filter((c) => c.done).length;
   return (
@@ -84,7 +88,19 @@ export function CardBody({ row, month }: { row: TaskRow; month: MonthKey }) {
       <div className="flex flex-wrap items-center gap-1 empty:hidden">
         <Marks row={row} month={month} />
       </div>
-      <div className="flex items-center gap-2 text-xs text-ink3">
+      {place ? (
+        <div className="flex min-w-0 items-center gap-2" data-place="">
+          {info.board ? (
+            <BoardChip color={info.board.color} className="min-w-0">
+              <span className="truncate">{info.board.name}</span>
+            </BoardChip>
+          ) : null}
+          <Tag className="min-w-0 flex-initial" title={`Stage: ${info.stage?.name ?? 'none'}`}>
+            <span className="truncate">{info.stage?.name ?? 'No stage'}</span>
+          </Tag>
+        </div>
+      ) : null}
+      <div className="flex min-h-6 items-center gap-2 text-xs text-ink3">
         <span className="truncate">{t.type}</span>
         {t.checklist.length ? (
           <span className="num inline-flex flex-none items-center gap-1" title="Checklist">
@@ -94,8 +110,9 @@ export function CardBody({ row, month }: { row: TaskRow; month: MonthKey }) {
           </span>
         ) : null}
         <span className="flex-1" />
-        {info.unassigned ? <span className="font-medium text-action-ink">Unassigned</span> : null}
+        {info.unassigned ? <span className="flex-none font-medium text-action-ink">Unassigned</span> : null}
         {info.responsible || info.unassigned ? <Avatar size="xs" name={info.responsible?.name ?? null} tone={info.responsible?.tone} title={info.responsible ? `${info.responsible.name}’s turn` : 'Nobody to do it yet'} /> : null}
+        {end}
       </div>
     </>
   );
@@ -261,10 +278,10 @@ function ClientDialog({ open, task, to, onDone }: { open: boolean; task: Task; t
 // ---------------------------------------------------------------- the filter row
 
 /** The filters every task list shares. They live in the URL, so a filtered list can be linked and saved. */
-export function TaskFilters({ query, showBoard, end, only }: { query: TaskQuery; showBoard?: boolean; end?: ReactNode; only?: ReadonlyArray<'q' | 'client' | 'owner' | 'type' | 'origin' | 'state'> }) {
+export function TaskFilters({ query, showBoard, end, only }: { query: TaskQuery; showBoard?: boolean; end?: ReactNode; only?: ReadonlyArray<'q' | 'client' | 'owner' | 'type' | 'origin'> }) {
   const v = useView();
   const q = useQuery();
-  const has = (k: 'q' | 'client' | 'owner' | 'type' | 'origin' | 'state') => !only || only.includes(k);
+  const has = (k: 'q' | 'client' | 'owner' | 'type' | 'origin') => !only || only.includes(k);
   const scope = useMemo(() => (showBoard || !query.boardId ? v.tasks : v.tasks.filter((t) => t.boardId === query.boardId)), [v, showBoard, query.boardId]);
 
   const clients = useMemo<ComboOption[]>(() => {
@@ -305,7 +322,6 @@ export function TaskFilters({ query, showBoard, end, only }: { query: TaskQuery;
       {showBoard ? <Combobox variant="chip" label="Board" options={boards} value={query.boardId} onChange={(x) => q.set({ board: x })} clearable /> : null}
       {has('type') ? <Combobox variant="chip" label="Type" options={types} value={chosenType} onChange={(x) => q.set({ type: x })} clearable /> : null}
       {has('origin') ? <Combobox variant="chip" label="Source" options={ORIGINS.map((o) => ({ value: o, label: ORIGIN_LABEL[o] }))} value={query.origin || null} onChange={(x) => q.set({ origin: x })} clearable /> : null}
-      {has('state') ? <Combobox variant="chip" label="State" options={STATES.map((s) => ({ value: s, label: STATE_LABEL[s] }))} value={query.state || null} onChange={(x) => q.set({ state: x })} clearable /> : null}
       {active > 0 ? (
         <LinkButton tone="muted" onClick={() => q.clear(['view'])}>
           Clear filters
@@ -315,6 +331,92 @@ export function TaskFilters({ query, showBoard, end, only }: { query: TaskQuery;
       {/* One group, so the switch, the saved view and the export wrap to the next line together and stay at the far end. */}
       {end ? <div className="ml-auto flex flex-none items-center gap-2">{end}</div> : null}
     </Toolbar>
+  );
+}
+
+/**
+ * The states a task list is most often read by, one click each: on, and off again. They are
+ * the `state` in the address, so a list read this way can be linked and saved as a view. The
+ * number on each is what it would show with the other filters as they are.
+ */
+export function QuickFilters({ query }: { query: TaskQuery }) {
+  const v = useView();
+  const q = useQuery();
+  const counts = useMemo(() => {
+    const wide = monthRows(v, { ...query, state: '' });
+    const rows = [...wide.own, ...wide.carried];
+    return new Map(QUICK_STATES.map((x) => [x.state, rows.filter((r) => stateMatches(x.state, r, v.today)).length] as const));
+  }, [v, query]);
+  const more = (MORE_STATES as readonly string[]).includes(query.state) ? query.state : null;
+  return (
+    <div role="group" aria-label="Quick filters" className="flex flex-none flex-wrap items-center gap-1.5">
+      {QUICK_STATES.map(({ state, hint, bad }) => {
+        const on = query.state === state;
+        const n = counts.get(state) ?? 0;
+        return (
+          <button
+            key={state}
+            type="button"
+            aria-pressed={on}
+            title={hint}
+            onClick={() => q.set({ state: on ? null : state })}
+            className={cn('ui-press inline-flex h-8 flex-none items-center gap-1.5 rounded-full border px-3 text-sm whitespace-nowrap transition-colors', on ? 'border-ink bg-ink font-semibold text-white' : 'border-line bg-white text-ink2 hover:bg-bg hover:text-ink')}
+          >
+            {STATE_LABEL[state]}
+            <span className={cn('num text-xs font-semibold', on ? 'text-white/75' : bad && n > 0 ? 'text-action-ink' : 'text-ink3')}>{n}</span>
+          </button>
+        );
+      })}
+      <Combobox variant="chip" label="More" options={MORE_STATES.map((s) => ({ value: s, label: STATE_LABEL[s] }))} value={more} onChange={(x) => q.set({ state: x })} clearable />
+    </div>
+  );
+}
+
+/**
+ * The boards across the top of every board page: all of them together first, then each one.
+ * A tab is a link that keeps the filters, so the same month and the same client can be read
+ * board by board. Its number is what is still not done there; a second one says how much of
+ * that is overdue.
+ */
+export function BoardTabs({ query, current }: { query: TaskQuery; current: ID | null }) {
+  const v = useView();
+  const q = useQuery();
+  const tabs = useMemo(() => {
+    const wide = { ...query, boardId: null, state: '' as const };
+    return boardTabs(v, query, notCreated(v, wide, agencyMonth(v, query.month)));
+  }, [v, query]);
+  // The filters travel with the tab; the board itself is the tab.
+  const search = useMemo(() => {
+    const keep = new URLSearchParams();
+    for (const k of [...FILTER_KEYS, 'view']) if (k !== 'board' && q.get(k)) keep.set(k, q.get(k));
+    return keep.toString() ? `?${keep.toString()}` : '';
+  }, [q]);
+  return (
+    <nav aria-label="Boards" className="-mx-1 flex flex-none items-center gap-1.5 overflow-x-auto px-1 py-0.5">
+      {tabs.map(({ board, open, late, words }) => {
+        const on = (board?.id ?? null) === current;
+        return (
+          <Link
+            key={board?.id ?? 'all'}
+            to={board ? `/projects/board/${board.slug}${search}` : `/projects${search}`}
+            aria-current={on ? 'page' : undefined}
+            title={words}
+            data-board={board?.id ?? 'all'}
+            className={cn('ui-press inline-flex h-9 flex-none items-center gap-2 rounded-ctl border px-3 text-base whitespace-nowrap transition-colors', on ? 'border-ink bg-white font-semibold text-ink shadow-card' : 'border-line bg-white font-medium text-ink2 hover:bg-bg hover:text-ink')}
+          >
+            {board ? <Dot color={board.color} /> : <LayoutGrid size={14} aria-hidden="true" />}
+            <span>{board ? board.name : 'All boards'}</span>
+            {open > 0 ? (
+              <span className="num text-xs font-semibold text-ink3">
+                {open}
+                <span className="sr-only"> still not done</span>
+              </span>
+            ) : null}
+            {late > 0 ? <span className="num text-xs font-semibold text-action-ink">{late} late</span> : null}
+          </Link>
+        );
+      })}
+    </nav>
   );
 }
 

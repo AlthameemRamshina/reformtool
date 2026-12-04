@@ -124,6 +124,12 @@ export interface Member extends Row {
   roleId: ID;
   status: 'active' | 'invited' | 'deactivated';
   title: string;
+  /**
+   * Permissions set for this person alone, laid over their role's: higher or lower. Only the
+   * ones that differ from the role are kept, so someone without any is exactly their role.
+   * Changing the role clears them. Read through `withCustom`, never on its own.
+   */
+  custom?: PermissionMap;
   /** Boards the person works on. Decides what "my team's work" means. */
   boardIds: ID[];
   /** A desk that is not a board: Sales, Accounts, Management, HR. */

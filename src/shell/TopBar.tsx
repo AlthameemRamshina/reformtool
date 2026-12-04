@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { Bell, BellOff, Briefcase, Building2, CalendarCheck, Check, FileText, Home, KanbanSquare, LogIn, LogOut, Search, UserRound, type LucideIcon } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import { useAct, useNow, useView, type View } from '@/data';
+import { isLive, useAct, useNow, useView, type View } from '@/data';
 import { checkIn, checkOut, clearReadNotifications, markAllNotificationsRead, markNotificationRead } from '@/data/actions';
 import type { Notification } from '@/domain/types';
 import { fmtPhone, matches } from '@/lib/util';
@@ -50,7 +50,7 @@ function useSearch(v: View, q: string, go: { lead: (id: string) => void; task: (
       (l) => ({ key: `l:${l.id}`, group: 'Leads', icon: Briefcase, title: l.name, sub: [l.company, v.leadStage(l.stageId)?.name, fmtPhone(l.phone)].filter(Boolean).join(' · '), go: () => go.lead(l.id) }),
     );
     take(
-      v.clients.filter((c) => !c.archivedAt),
+      isLive('/clients') ? v.clients.filter((c) => !c.archivedAt) : [],
       (c) => matches(c.name, text) || matches(c.contactName, text),
       (c) => ({ key: `c:${c.id}`, group: 'Clients', icon: Building2, title: c.name, sub: [c.contactName, c.city].filter(Boolean).join(' · '), go: () => go.to(`/clients/${c.id}`) }),
     );
@@ -61,7 +61,7 @@ function useSearch(v: View, q: string, go: { lead: (id: string) => void; task: (
       (t) => ({ key: `t:${t.id}`, group: 'Tasks', icon: KanbanSquare, title: t.title, sub: [v.clientLabel(t.clientId)?.name, v.board(t.boardId)?.name, t.cancelledAt ? 'Dropped' : t.completedAt ? 'Done' : v.stage(t.stageId)?.name].filter(Boolean).join(' · '), go: () => go.task(t.id) }),
     );
     take(
-      v.activeMembers,
+      isLive('/hr/people') ? v.activeMembers : [],
       (m) => matches(v.name(m.userId), text) || matches(m.title, text),
       (m) => ({ key: `p:${m.userId}`, group: 'People', icon: UserRound, title: v.name(m.userId), sub: m.title || (v.role(m.roleId)?.name ?? ''), go: () => go.to(`/hr/people/${m.userId}`) }),
     );
@@ -150,7 +150,7 @@ function GlobalSearch() {
           aria-autocomplete="list"
           aria-activedescendant={showing && hits[active] ? `gs-${hits[active].key}` : undefined}
           aria-label="Search leads, clients and tasks"
-          placeholder="Search leads, clients, tasks"
+          placeholder={isLive('/leads') ? 'Search leads, clients, tasks' : 'Search tasks and pages'}
           value={q}
           onChange={(e) => {
             setQ(e.target.value);
@@ -365,7 +365,7 @@ export function TopBar() {
       <PageHeaderSlot part="title" />
       <GlobalSearch />
       <PageHeaderSlot part="actions" />
-      <CheckInButton />
+      {isLive('/hr/attendance') ? <CheckInButton /> : null}
       <Notifications />
     </header>
   );

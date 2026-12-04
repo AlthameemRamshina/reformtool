@@ -1,19 +1,25 @@
 /**
  * Who is signed in, and into which workspace.
  *
- * Sign-in here is a stand-in for Supabase Auth: it identifies a person by email and does
- * not check a password. Everything after it is real: the session resolves to one user in
- * one tenant with one role, and every read and write is decided from that.
+ * On the in-browser build, sign-in (`signIn`) identifies a person by email and checks no
+ * password. On the database-backed build the sign-in is Supabase's and the person is whoever
+ * the database says it belongs to (remote/live.ts sets it here). Everything after it is the
+ * same: the session resolves to one user in one tenant with one role, and every read and
+ * write is decided from that. The role in a session is the person's effective one: the role
+ * they hold with the permissions set for them alone laid over it (`withCustom`), under the
+ * role's own id and name.
  *
  * `actingAs` is the demo's "view as": the signed-in person stays who they are, and the
- * workspace is shown as another member would see it. A real build keeps it for support
- * access only, or drops it.
+ * workspace is shown as another member would see it. The database-backed build has none:
+ * the browser holds only what the signed-in person may see.
  */
 import type { ID, Member, Role, Session, Tables, Tenant, User } from '@/domain/types';
+import { withCustom } from '@/domain/permissions';
 import { RepoError } from '@/domain/types';
 import { store, transact } from './store';
 import { now } from './clock';
 import { newId } from '@/lib/util';
+import { isRemote } from './remote/config';
 
 export interface Auth {
   userId: ID | null;
@@ -74,7 +80,7 @@ export function membershipsOf(tables: Tables, userId: ID): Membership[] {
     if (m.userId !== userId || m.status !== 'active') continue;
     const tenant = tables.tenants.find((t) => t.id === m.tenantId);
     const role = tables.roles.find((r) => r.id === m.roleId && r.tenantId === m.tenantId);
-    if (tenant && role) out.push({ tenant, member: m, role });
+    if (tenant && role) out.push({ tenant, member: m, role: withCustom(role, m.custom) });
   }
   return out.sort((a, b) => a.tenant.name.localeCompare(b.tenant.name));
 }
@@ -102,9 +108,10 @@ export function resolveSession(tables: Tables, a: Auth = auth): SessionState {
     // The person being viewed is gone: fall back to the real one.
     const ownRole = tables.roles.find((r) => r.id === ownSeat.roleId && r.tenantId === tenant.id);
     if (!ownRole) return { kind: 'no_workspace', user: realUser };
-    return { kind: 'ok', session: { user: realUser, tenant, member: ownSeat, role: ownRole }, realUser, acting: false };
+    return { kind: 'ok', session: { user: realUser, tenant, member: ownSeat, role: withCustom(ownRole, ownSeat.custom) }, realUser, acting: false };
   }
-  return { kind: 'ok', session: { user, tenant, member, role }, realUser, acting: userId !== realUser.id };
+  // The session's role is what the person actually holds: their role, with any permissions of their own laid over it.
+  return { kind: 'ok', session: { user, tenant, member, role: withCustom(role, member.custom) }, realUser, acting: userId !== realUser.id };
 }
 
 export function currentSession(): Session | null {
@@ -135,8 +142,18 @@ export function signIn(email: string, tenantId?: ID): void {
   setAuth({ userId: user.id, tenantId: pick?.tenant.id ?? null, actingAs: null });
 }
 
+let signingOut: (() => void) | null = null;
+/** The database-backed app ends the real sign-in and drops the rows it holds when somebody signs out. */
+export function onSignOut(fn: () => void): void {
+  signingOut = fn;
+}
+export function clearSignOut(): void {
+  signingOut = null;
+}
+
 export function signOut(): void {
   setAuth({ userId: null, tenantId: null, actingAs: null });
+  signingOut?.();
 }
 
 export function switchTenant(tenantId: ID): void {
@@ -149,6 +166,7 @@ export function switchTenant(tenantId: ID): void {
 
 /** Demo only: show the workspace as another member sees it. Null goes back to yourself. */
 export function viewAs(userId: ID | null): void {
-  if (!auth.userId) return;
+  // With a database behind it this browser holds only what the signed-in person may see, so there is nobody else to look as.
+  if (!auth.userId || isRemote()) return;
   setAuth({ ...auth, actingAs: userId === auth.userId ? null : userId });
 }

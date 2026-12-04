@@ -6,10 +6,11 @@
  */
 import { lazy, Suspense, type ReactNode } from 'react';
 import { Link, Navigate, Route, Routes, useLocation } from 'react-router-dom';
-import { signOut, switchTenant, membershipsOf, store, useSessionState, useView } from '@/data';
+import { isRemote, signOut, switchTenant, membershipsOf, store, useSessionState, useView } from '@/data';
 import { homeFor } from '@/shell/nav';
 import { PageLoading, Shell } from '@/shell/Shell';
 import { SignIn } from '@/shell/SignIn';
+import { SignInLive } from '@/shell/SignInLive';
 import { Button, buttonClass, EmptyState, PageHeader } from '@/ui';
 import { Building2, Compass, PauseCircle } from 'lucide-react';
 
@@ -133,7 +134,7 @@ export function AppRoutes() {
   const st = useSessionState();
   return (
     <Routes>
-      <Route path="/sign-in" element={st.kind === 'signed_out' ? <SignIn /> : <Navigate to="/" replace />} />
+      <Route path="/sign-in" element={st.kind === 'signed_out' ? isRemote() ? <SignInLive /> : <SignIn /> : <Navigate to="/" replace />} />
       <Route path="/a/:token" element={<Standalone><PublicApproval /></Standalone>} />
       <Route path="/q/:token" element={<Standalone><PublicQuote /></Standalone>} />
       <Route path="/apply/:tenantSlug/:openingSlug" element={<Standalone><PublicApply /></Standalone>} />

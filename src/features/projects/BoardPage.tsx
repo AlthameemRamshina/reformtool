@@ -15,21 +15,18 @@ import { useOpenTask } from '@/shell/drawers';
 import { useQuery } from '@/shell/params';
 import { SaveViewButton } from '@/shell/views';
 import { Button, buttonClass, EmptyState, IconButton, NoAccess, PageHeader, Segmented } from '@/ui';
-import { boardCards, canSeeBoard, monthRows, notCreated, orderRows, parseQuery, type MonthRows } from './filter';
-import { BookLine, KanbanFrame, offBoard, OffBoardNote, OffBoardOnly, StageColumns, UnassignedTray } from './kanban';
+import { boardCards, canSeeBoard, emptyWords, monthRows, notCreated, orderRows, parseQuery, type MonthRows } from './filter';
+import { BoardHead, KANBAN_HEIGHT, KanbanFrame, offBoard, OffBoardNote, OffBoardOnly, StageColumns } from './kanban';
 import NewTaskDialog from './NewTaskDialog';
-import { isNarrowed, MonthSummary, TaskFilters } from './parts';
+import { BoardTabs, isNarrowed, MonthSummary, QuickFilters, TaskFilters } from './parts';
 import { csvOf, TaskSections } from './TaskList';
 
 function Kanban({ board, data, onOpen }: { board: Board; data: MonthRows; onOpen: (id: ID) => void }) {
   const cards = useMemo(() => orderRows(boardCards(data)), [data]);
   return (
-    <>
-      <UnassignedTray rows={cards.filter((r) => r.info.unassigned)} onOpen={onOpen} />
-      <KanbanFrame cards={cards} month={data.month}>
-        {(onMove) => <StageColumns board={board} rows={cards} month={data.month} onOpen={onOpen} onMove={onMove} className="h-[calc(100vh-268px)] min-h-[440px]" />}
-      </KanbanFrame>
-    </>
+    <KanbanFrame cards={cards} month={data.month}>
+      {(onMove) => <StageColumns board={board} rows={cards} month={data.month} onOpen={onOpen} onMove={onMove} className={KANBAN_HEIGHT} />}
+    </KanbanFrame>
   );
 }
 
@@ -44,10 +41,12 @@ function BoardView({ board }: { board: Board }) {
   const agency = useMemo(() => agencyMonth(v, query.month), [v, query.month]);
   const pending = useMemo(() => notCreated(v, query, agency), [v, query, agency]);
   const cards = useMemo(() => boardCards(data), [data]);
+  const unassigned = useMemo(() => orderRows(cards.filter((r) => r.info.unassigned)), [cards]);
   const shown = view === 'list' ? data.own.length + data.carried.length : cards.length;
   const narrowed = isNarrowed(q.params);
   const mayAdd = v.can('tasks.create');
   const toList = () => q.set({ view: 'list' });
+  const why = emptyWords(data, v.today);
 
   return (
     <>
@@ -62,6 +61,7 @@ function BoardView({ board }: { board: Board }) {
           ) : null
         }
       />
+      <BoardTabs query={query} current={board.id} />
       <TaskFilters
         query={query}
         end={
@@ -81,21 +81,22 @@ function BoardView({ board }: { board: Board }) {
           </>
         }
       />
+      <QuickFilters query={query} />
       {view === 'list' ? (
         <>
           <MonthSummary data={data} pending={pending} plansLink={v.can('clients.view')} />
-          <TaskSections data={data} />
+          <TaskSections data={data} empty={why ? <EmptyState title={why.title} body={why.body} /> : undefined} />
         </>
       ) : (
         <>
-          <BookLine data={data} pending={pending} />
+          <BoardHead data={data} pending={pending} unassigned={unassigned} onOpen={openTask} />
           {cards.length === 0 && offBoard(data) > 0 ? (
             <OffBoardOnly data={data} onList={toList} />
           ) : cards.length === 0 ? (
             <EmptyState
               icon={KanbanSquare}
-              title={narrowed ? 'No cards match these filters' : `Nothing on ${board.name} for ${fmtMonth(query.month)}`}
-              body={narrowed ? 'Take a filter off, or look at another month.' : data.phase === 'future' ? 'Its cards appear when the month’s tasks are created from the client plans.' : 'No task was promised on this board for the month, and nothing was carried into it.'}
+              title={narrowed ? (why?.title ?? 'No cards match these filters') : `Nothing on ${board.name} for ${fmtMonth(query.month)}`}
+              body={narrowed ? (why?.body ?? 'Take a filter off, or look at another month.') : data.phase === 'future' ? 'Its cards appear when the month’s tasks are created from the client plans.' : 'No task was promised on this board for the month, and nothing was carried into it.'}
               action={
                 mayAdd && !narrowed ? (
                   <Button variant="dark" icon={Plus} onClick={() => setAdding(true)}>

@@ -7,7 +7,7 @@
  */
 import { useEffect, useState } from 'react';
 import { BrowserRouter, useLocation } from 'react-router-dom';
-import { boot, errorMessage, resetDemo, setNotifier, useNow, useSessionState } from '@/data';
+import { boot, errorMessage, isRemote, resetDemo, setNotifier, useNow, useSessionState } from '@/data';
 import { dateOfTs } from '@/lib/dates';
 import { setCounters } from '@/shell/views';
 import { applyBrand, Button, EmptyState, KitProvider, Spinner, toast } from '@/ui';
@@ -68,9 +68,15 @@ export function App() {
           title="The workspace could not be loaded"
           body={state.error}
           action={
-            <Button variant="dark" onClick={() => resetDemo().then(() => window.location.reload())}>
-              Build the starting data again
-            </Button>
+            isRemote() ? (
+              <Button variant="dark" onClick={() => window.location.reload()}>
+                Try again
+              </Button>
+            ) : (
+              <Button variant="dark" onClick={() => resetDemo().then(() => window.location.reload())}>
+                Build the starting data again
+              </Button>
+            )
           }
         />
       </div>

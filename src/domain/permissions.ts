@@ -171,6 +171,35 @@ export function adminBeyond(holder: RoleLike, wanted: RoleLike): PermissionKey |
   return null;
 }
 
+// ---------- one person's own permissions
+
+/**
+ * A role is a preset: everyone in it shares its permissions. A person can also hold a few of
+ * their own, set apart from the role, higher or lower. This is that set cleaned: only the
+ * permissions that really differ from the role, each at a level the catalogue allows. An owner
+ * holds everything, so there is nothing to set apart.
+ */
+export function customOver(role: RoleLike, custom: PermissionMap | null | undefined): PermissionMap {
+  const out: PermissionMap = {};
+  if (role.system === 'owner' || !custom) return out;
+  for (const key of PERMISSION_KEYS) {
+    const v = custom[key];
+    if (v == null) continue;
+    const level = scopeOf({ system: null, permissions: { [key]: v } }, key);
+    if (level !== scopeOf(role, key)) out[key] = isScoped(key) ? level : level !== 'none';
+  }
+  return out;
+}
+
+/**
+ * What a person actually holds: their role with their own permissions laid over it. Every check
+ * is made against this, never against the stored role alone. Someone with none gets the role itself.
+ */
+export function withCustom<R extends RoleLike>(role: R, custom: PermissionMap | null | undefined): R {
+  const own = customOver(role, custom);
+  return Object.keys(own).length ? { ...role, permissions: { ...role.permissions, ...own } } : role;
+}
+
 /** A map with every permission written out, so a stored role never has a hole in it. */
 export function normalizePermissions(map: PermissionMap): Required<PermissionMap> {
   const out = {} as Record<PermissionKey, Scope | boolean>;

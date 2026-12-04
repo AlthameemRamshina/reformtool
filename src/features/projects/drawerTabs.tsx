@@ -5,7 +5,7 @@
  */
 import { useMemo, useState } from 'react';
 import { Copy, ExternalLink, Send, Trash2 } from 'lucide-react';
-import { useAct, useNow, useView } from '@/data';
+import { isRemote, useAct, useNow, useView } from '@/data';
 import { addFileLink, addTaskComment, deleteTaskComment, deleteTime, logTime, recordApproval, removeFileLink, sendForApproval } from '@/data/actions';
 import { canEditClient, canEditTask, canSeeTime } from '@/domain/access';
 import type { FileLink, ISODate, Task, TaskEvent } from '@/domain/types';
@@ -241,7 +241,12 @@ export function ApprovalTab({ task, canRun }: { task: Task; canRun: boolean }) {
 
       {canRun && live && !hasStage ? <Banner tone="warn">This board has no client approval stage. Add one in Settings to send work to clients.</Banner> : null}
 
-      {canRun && open ? (
+      {canRun && open && isRemote() ? (
+        // The page a client opens from the link reads this browser's own data, so it has nothing to show until it is connected to the database.
+        <Banner tone="warn" title="The client’s own link is not switched on yet">
+          Send the work to {client} as you do today, and record their answer below. The link that lets a client approve without signing in follows.
+        </Banner>
+      ) : canRun && open ? (
         <Field label="The client’s link" hint="Anyone with this link can approve the work or ask for changes, without signing in.">
           <Input readOnly value={link} onFocus={(e) => e.target.select()} right={<IconButton icon={Copy} label="Copy the link" size="xs" variant="ghost" onClick={() => void copy()} />} />
         </Field>

@@ -3,7 +3,9 @@
  *
  * It holds the team (`team.ts`), the clients and what each is owed a month (`clients.ts`),
  * and the settings a workspace needs to run at all: roles, boards and their stages, the
- * lead pipeline, a shift, leave types and the fixed public holidays. There are no leads,
+ * lead pipeline, a shift, leave types and the fixed public holidays, and a few favourite
+ * views of the work (what is overdue, coming up, still not done, pending from last month,
+ * and each client's tasks), shared with everyone. There are no leads,
  * quotations, invoices, receipts, expenses, shoots, press features, candidates, leave or
  * attendance in it, because the documents it is built from hold none. The first time the
  * app starts, the monthly job creates this month's tasks from the plans, as it would for
@@ -217,6 +219,15 @@ export function buildReform(today: ISODate, now: TS): Tables {
     T.planVersions.push({ id: `pv_${c.key}_1`, ...k.r, clientId: id, effectiveMonth: k.M0, lines, repeats: true, note: c.note ?? '', createdAt: setUpAt, createdBy: null });
     T.clientNotes.push({ id: `cn_${c.key}_services`, ...k.r, clientId: id, body: `Services: ${c.services.join(' · ')}`, authorId: null, at: setUpAt, pinned: true });
   });
+
+  // ---------- the favourite views everyone starts with: the work that needs a look, then each client's work
+  const view = (key: string, name: string, query: string, color: string) =>
+    T.savedViews.push({ id: `sv_${key}`, ...k.r, ownerId: REFORM.ownerUserId, name, path: '/projects', query, color, visibility: 'everyone', pinned: true, showCount: true, position: T.savedViews.length + 1, createdAt: setUpAt });
+  view('overdue', 'Overdue', 'state=late', '#E71C49');
+  view('soon', 'Coming up', 'state=soon', '#E0A100');
+  view('open', 'Still not done', 'state=open', '#3B82C4');
+  view('pending', 'Pending from last month', 'state=pending', '#6F5BE8');
+  for (const c of CLIENTS) view(`client_${c.key}`, c.name, `client=${reformClientId(c.key)}`, '#12A594');
 
   return T;
 }

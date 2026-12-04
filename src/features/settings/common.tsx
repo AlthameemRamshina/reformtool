@@ -6,7 +6,7 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react
 import { closestCenter, DndContext, KeyboardSensor, PointerSensor, useSensor, useSensors, type DragEndEvent } from '@dnd-kit/core';
 import { arrayMove, SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
-import { ArrowDown, ArrowUp, GripVertical } from 'lucide-react';
+import { ArrowDown, ArrowUp, CircleAlert, CircleCheck, CircleX, GripVertical } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { cn } from '@/lib/util';
 import { Card, CardHeader, confirm, Icon, IconButton, Input, isHexColor } from '@/ui';
@@ -25,6 +25,46 @@ export function Section({ title, sub, action, pad = true, className, children }:
 /** One line that says what a rule does, under its control. */
 export function Explain({ children, className }: { children: ReactNode; className?: string }) {
   return <p className={cn('text-xs text-ink3', className)}>{children}</p>;
+}
+
+// ---------------------------------------------------------------- checks before something that cannot be taken back
+
+export interface CheckItem {
+  /** ok: nothing in the way. stop: this refuses the action. note: it goes ahead, and this is what goes with it. */
+  state: 'ok' | 'stop' | 'note';
+  title: ReactNode;
+  detail?: ReactNode;
+}
+
+const CHECK_LOOK = {
+  ok: { icon: CircleCheck, tone: 'text-green-d', word: 'Clear' },
+  stop: { icon: CircleX, tone: 'text-action-ink', word: 'In the way' },
+  note: { icon: CircleAlert, tone: 'text-amber', word: 'Goes with it' },
+} as const;
+
+/**
+ * What was looked at before a change that matters, one line each: clear, in the way, or what
+ * goes with it. Drawn from the same counts the action refuses on, so the screen and the wall agree.
+ */
+export function Checks({ items, className, 'aria-label': ariaLabel = 'Checks' }: { items: ReadonlyArray<CheckItem | false | null | undefined>; className?: string; 'aria-label'?: string }) {
+  const rows = items.filter((i): i is CheckItem => !!i);
+  return (
+    <ul aria-label={ariaLabel} className={cn('flex flex-col rounded-pop border border-line', className)}>
+      {rows.map((r, i) => {
+        const look = CHECK_LOOK[r.state];
+        return (
+          <li key={i} data-state={r.state} className="flex items-start gap-2.5 border-b border-line2 px-3 py-2 last:border-b-0">
+            <Icon icon={look.icon} size={16} className={cn('mt-[1px] flex-none', look.tone)} />
+            <span className="sr-only">{look.word}:</span>
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-medium text-ink">{r.title}</span>
+              {r.detail ? <span className="block text-xs text-ink3">{r.detail}</span> : null}
+            </span>
+          </li>
+        );
+      })}
+    </ul>
+  );
 }
 
 // ---------------------------------------------------------------- unsaved changes
@@ -106,7 +146,7 @@ interface RowProps {
 function SortableRow({ id, name, index, count, canMove, onMove, children }: RowProps) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id, disabled: !canMove });
   return (
-    <li ref={setNodeRef} style={{ transform: CSS.Transform.toString(transform), transition }} className={cn('flex min-h-[52px] items-center gap-2 border-b border-line2 bg-white px-3.5 py-1.5 last:border-b-0', isDragging && 'relative z-10 shadow-raise')}>
+    <li ref={setNodeRef} style={{ transform: CSS.Transform.toString(transform), transition }} className={cn('flex min-h-[52px] items-center gap-2 border-b border-line2 bg-white px-3.5 py-1.5 last:rounded-b-card last:border-b-0', isDragging && 'relative z-10 shadow-raise')}>
       {canMove ? (
         <span className="flex flex-none items-center">
           <button type="button" aria-label={`Drag to reorder ${name}`} className="grid h-7 w-5 cursor-grab touch-none place-items-center rounded-[6px] text-ink3 hover:bg-line2 hover:text-ink active:cursor-grabbing" {...attributes} {...listeners}>
@@ -157,7 +197,7 @@ export function SortableRows<T extends { id: string }>({ items, fixed = [], onRe
             </SortableRow>
           ))}
           {fixed.map((item) => (
-            <li key={item.id} className="flex min-h-[52px] items-center gap-2 border-b border-line2 bg-white px-3.5 py-1.5 last:border-b-0">
+            <li key={item.id} className="flex min-h-[52px] items-center gap-2 border-b border-line2 bg-white px-3.5 py-1.5 last:rounded-b-card last:border-b-0">
               {canMove ? <span aria-hidden="true" className="w-[76px] flex-none" /> : null}
               <div className="flex min-w-0 flex-1 items-center gap-3">{children(item)}</div>
             </li>

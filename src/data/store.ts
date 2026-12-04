@@ -1,8 +1,11 @@
 /**
- * The mock database: every table of every tenant, in memory, saved to IndexedDB.
+ * The store: the tables the app works from, in memory.
  *
- * This file stands where Supabase will. Nothing outside `src/data` reads it: screens get a
- * tenant- and role-filtered `View` (view.ts) and change things through actions (actions/*).
+ * On the in-browser build it is the whole database, every tenant's rows, saved to IndexedDB.
+ * On the database-backed build it holds only what the signed-in person may see, filled from
+ * Postgres, and every commit is handed on to be saved there (`setSaver`, remote/sync.ts).
+ * Either way nothing outside `src/data` reads it: screens get a tenant- and role-filtered
+ * `View` (view.ts) and change things through actions (actions/*).
  *
  * - Rows are immutable. A change replaces the row, and replaces the table's array.
  * - A change happens inside `transact`. If the function throws, nothing is saved.
@@ -144,18 +147,62 @@ export class Tx {
   get dirty(): boolean {
     return this.touched.size > 0;
   }
+
+  /** The tables this unit of work replaced. */
+  get changed(): TableName[] {
+    return [...this.touched];
+  }
+}
+
+/**
+ * Where a commit goes when the data lives in a database (remote/sync.ts). It is handed the
+ * tables before and after, and answers with a promise that settles when the database has
+ * taken the change or refused it.
+ */
+export type Saver = (before: Tables, after: Tables, changed: TableName[]) => Promise<void> | null;
+let saver: Saver | null = null;
+let saving: Promise<void> | null = null;
+
+export function setSaver(fn: Saver | null): void {
+  saver = fn;
+}
+
+const taken = new WeakSet<Promise<void>>();
+
+/** The save the last commit started, once: `act` waits on it before telling the screen it is done. */
+export function takeSaving(): Promise<void> | null {
+  const p = saving;
+  saving = null;
+  if (p) taken.add(p);
+  return p;
+}
+
+/** Is somebody waiting on this save (and so will hear about it failing)? */
+export function wasTaken(p: Promise<void>): boolean {
+  return taken.has(p);
 }
 
 /** Run a change. It commits when `fn` returns, and leaves no trace if `fn` throws. */
 export function transact<T>(fn: (tx: Tx) => T): T {
-  const tx = new Tx(state.tables);
+  saving = null;
+  const before = state.tables;
+  const tx = new Tx(before);
   const out = fn(tx);
   if (tx.dirty) {
     state = { ...state, tables: tx.t, version: state.version + 1 };
     schedulePersist();
+    if (saver) saving = saver(before, tx.t, tx.changed);
     emit();
   }
   return out;
+}
+
+/** Put rows that came from the database in place. Nothing is sent back: this is what the database already holds. */
+export function receive(next: Tables | ((current: Tables) => Tables)): void {
+  const tables = typeof next === 'function' ? next(state.tables) : next;
+  if (tables === state.tables && state.ready) return;
+  state = { ...state, tables, version: state.version + 1, ready: true };
+  emit();
 }
 
 // ---------------------------------------------------------------- persistence

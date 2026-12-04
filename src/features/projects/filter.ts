@@ -14,22 +14,41 @@ import type { View } from '@/data';
 import { canSeeBoard, taskInfo, type AgencyMonth, type TaskInfo } from '@/data/select';
 import { bookOf, carriedInto, isOpen, monthPhase, outcomeOf, summarizeCarry, type Carried, type CarrySummary, type MonthBook, type MonthPhase, type Outcome } from '@/domain/months';
 import { isUnassigned, peopleOn } from '@/domain/tasks';
-import type { Board, ID, MonthKey, Task } from '@/domain/types';
-import { addMonths, isMonthKey } from '@/lib/dates';
+import type { Board, ID, ISODate, MonthKey, StageKind, Task } from '@/domain/types';
+import { addDays, addMonths, fmtDayMonth, fmtMonth, isMonthKey, monthName } from '@/lib/dates';
 import { matches, sortBy } from '@/lib/util';
 import type { ViewCounter } from '@/shell/views';
 
-export const STATES = ['open', 'late', 'waiting', 'done', 'dropped', 'carried', 'unassigned'] as const;
+export const STATES = ['open', 'late', 'soon', 'waiting', 'done', 'dropped', 'carried', 'pending', 'unassigned'] as const;
 export type TaskState = (typeof STATES)[number];
 export const STATE_LABEL: Record<TaskState, string> = {
-  open: 'Open',
-  late: 'Late',
+  open: 'Still not done',
+  late: 'Overdue',
+  soon: 'Coming up',
   waiting: 'Waiting on client',
   done: 'Done',
   dropped: 'Dropped',
   carried: 'Carried in',
+  pending: 'Pending from last month',
   unassigned: 'Unassigned',
 };
+
+/** How far ahead "coming up" looks: due today or within this many days after it. */
+export const SOON_DAYS = 7;
+
+/** The states one click away above every task list, in the order they are read. The rest are under "More". */
+export const QUICK_STATES: ReadonlyArray<{ state: TaskState; hint: string; bad?: boolean }> = [
+  { state: 'open', hint: 'Everything on show that is neither finished nor dropped' },
+  { state: 'late', hint: 'Not done, and past its due date', bad: true },
+  { state: 'soon', hint: `Not done, and due today or in the next ${SOON_DAYS} days` },
+  { state: 'pending', hint: 'Work promised for an earlier month that is still not done' },
+  { state: 'unassigned', hint: 'Someone’s turn, and nobody to do it', bad: true },
+];
+export const MORE_STATES: readonly TaskState[] = ['waiting', 'done', 'dropped', 'carried'];
+
+/** The kinds of stage, in the order work passes through them, and what each is called. The words are the ones Settings uses. */
+export const KIND_ORDER: readonly StageKind[] = ['todo', 'active', 'review', 'client', 'scheduled', 'done'];
+export const KIND_NAME: Record<StageKind, string> = { todo: 'To do', active: 'Being made', review: 'Internal review', client: 'Client approval', scheduled: 'Scheduled', done: 'Done' };
 
 export const ORIGINS = ['plan', 'extra', 'manual'] as const;
 export type TaskOrigin = (typeof ORIGINS)[number];
@@ -105,7 +124,13 @@ export interface TaskRow {
   carry: Carried | null;
 }
 
-function ownMatches(state: TaskState | '', r: TaskRow): boolean {
+/** Not done, somebody still has something to do, and it falls due today or within the next week. */
+function isSoon(r: TaskRow, today: ISODate): boolean {
+  const t = r.task;
+  return isOpen(t) && r.info.kind !== 'scheduled' && t.dueOn >= today && t.dueOn <= addDays(today, SOON_DAYS);
+}
+
+function ownMatches(state: TaskState | '', r: TaskRow, today: ISODate): boolean {
   const t = r.task;
   switch (state) {
     case '':
@@ -114,6 +139,8 @@ function ownMatches(state: TaskState | '', r: TaskRow): boolean {
       return isOpen(t);
     case 'late':
       return r.info.late;
+    case 'soon':
+      return isSoon(r, today);
     case 'waiting':
       return isOpen(t) && r.info.kind === 'client';
     case 'done':
@@ -123,21 +150,25 @@ function ownMatches(state: TaskState | '', r: TaskRow): boolean {
     case 'unassigned':
       return r.info.unassigned;
     case 'carried':
+    case 'pending':
       return false;
   }
 }
 
 /** A carried row is filtered by what happened to it in the month on show, so the rows add up to the carry line. */
-function carriedMatches(state: TaskState | '', r: TaskRow): boolean {
+function carriedMatches(state: TaskState | '', r: TaskRow, today: ISODate): boolean {
   const fate = r.carry?.fate;
   switch (state) {
     case '':
     case 'carried':
       return true;
     case 'open':
+    case 'pending':
       return fate === 'still_open';
     case 'late':
       return fate === 'still_open' && r.info.late;
+    case 'soon':
+      return fate === 'still_open' && isSoon(r, today);
     case 'waiting':
       return fate === 'still_open' && isOpen(r.task) && r.info.kind === 'client';
     case 'done':
@@ -147,6 +178,11 @@ function carriedMatches(state: TaskState | '', r: TaskRow): boolean {
     case 'unassigned':
       return r.info.unassigned;
   }
+}
+
+/** Does a row of a month count under a state? `today` is the viewer's day. */
+export function stateMatches(state: TaskState | '', r: TaskRow, today: ISODate): boolean {
+  return r.section === 'own' ? ownMatches(state, r, today) : carriedMatches(state, r, today);
 }
 
 export interface MonthRows {
@@ -208,9 +244,41 @@ export function monthRows(v: View, q: TaskQuery): MonthRows {
     unassigned: ownAll.filter((r) => r.info.unassigned).length,
     carriedOut: phase === 'past' ? carriedInto(ownTasks, addMonths(q.month, 1), v.tz, v.today).length : 0,
     carry: summarizeCarry(carriedList),
-    own: orderRows(ownAll.filter((r) => ownMatches(q.state, r))),
-    carried: orderRows(carriedAll.filter((r) => carriedMatches(q.state, r))),
+    own: orderRows(ownAll.filter((r) => ownMatches(q.state, r, v.today))),
+    carried: orderRows(carriedAll.filter((r) => carriedMatches(q.state, r, v.today))),
   };
+}
+
+/** Why a state shows nothing, in words, for the place where the rows or cards would be. Null when no state is chosen. */
+export function emptyWords(m: MonthRows, today: ISODate): { title: string; body: string } | null {
+  const q = m.query;
+  if (!q.state) return null;
+  const month = fmtMonth(m.month);
+  const others = !!(q.client || q.owner || q.type || q.origin || q.q);
+  const scope = others ? ' That is with the other filters on: take one off to look wider.' : '';
+  const before = monthName(addMonths(m.month, -1));
+  switch (q.state) {
+    case 'open':
+      return { title: `Nothing is left to do for ${month}`, body: `Every task on show is finished or dropped.${scope}` };
+    case 'late':
+      return { title: 'Nothing is overdue', body: `No open task of ${month} is past its due date.${scope}` };
+    case 'soon':
+      return { title: `Nothing is due in the next ${SOON_DAYS} days`, body: `No open task of ${month} falls due between today and ${fmtDayMonth(addDays(today, SOON_DAYS))}.${scope}` };
+    case 'pending':
+      return m.carry.total === 0
+        ? { title: `Nothing was carried in from ${before}`, body: `No task of an earlier month was still open when ${monthName(m.month)} began.${scope}` }
+        : { title: 'Nothing from earlier months is still pending', body: `${m.carry.total} carried in: ${m.carry.cleared} finished in ${monthName(m.month)}, ${m.carry.dropped} dropped.${scope}` };
+    case 'carried':
+      return { title: `Nothing was carried in from ${before}`, body: `No task of an earlier month was still open when ${monthName(m.month)} began.${scope}` };
+    case 'unassigned':
+      return { title: 'Every task has someone on it', body: `Nothing is waiting for an owner.${scope}` };
+    case 'waiting':
+      return { title: 'Nothing is with the client', body: `No task of ${month} is waiting on a client’s answer.${scope}` };
+    case 'done':
+      return { title: `Nothing is finished yet for ${month}`, body: `Finished work shows here as it is delivered.${scope}` };
+    case 'dropped':
+      return { title: 'Nothing was dropped', body: `No task of ${month} was dropped.${scope}` };
+  }
 }
 
 /** What a board shows as cards: the month's own work and what was carried in, without anything dropped. */
@@ -281,6 +349,41 @@ export function boardMonths(v: View, q: TaskQuery, pending: NotCreatedLine[], bo
       carry: summarizeCarry(carriedInto(mine, q.month, v.tz, v.today)),
     };
   });
+}
+
+// ---------------------------------------------------------------- the boards across the top
+
+export interface BoardTab {
+  /** Null is the tab for every board at once. */
+  board: Board | null;
+  /** Still not done: the month's own open work and what was carried in and is still open. The same number the "Still not done" filter gives. */
+  open: number;
+  /** Of those, past due. The same number the "Overdue" filter gives. */
+  late: number;
+  /** The board's month in a sentence, for the tab's tooltip. */
+  words: string;
+}
+
+/** One tab for every board together, then one per board this person sees, for the filters other than board and state. */
+export function boardTabs(v: View, q: TaskQuery, pending: NotCreatedLine[]): BoardTab[] {
+  const wide = monthRows(v, { ...q, boardId: null, state: '' });
+  const rows = [...wide.own, ...wide.carried];
+  const figures = (mine: TaskRow[]) => ({ open: mine.filter((r) => stateMatches('open', r, v.today)).length, late: mine.filter((r) => stateMatches('late', r, v.today)).length });
+  const all = figures(rows);
+  const months = boardMonths(v, q, pending);
+  return [
+    { board: null, ...all, words: `Every board: ${all.open} still not done · ${all.late} overdue` },
+    ...months.map((bm) => {
+      const { book, lateNow, waiting, carry, board } = bm;
+      const f = figures(rows.filter((r) => r.task.boardId === board.id));
+      const owed = book.planned - book.dropped;
+      const nothing = book.planned === 0 && carry.total === 0;
+      const words = nothing
+        ? `${board.name}: nothing in ${monthName(q.month)}`
+        : `${board.name}: ${book.delivered} of ${owed} done · ${book.open - book.notCreated} open · ${lateNow} late · ${waiting} with the client${book.notCreated ? ` · ${book.notCreated} not created yet` : ''} · ${carry.total ? `${carry.total} carried in, ${carry.stillOpen} still open` : 'nothing carried in'}`;
+      return { board, ...f, words };
+    }),
+  ];
 }
 
 // ---------------------------------------------------------------- favourite views

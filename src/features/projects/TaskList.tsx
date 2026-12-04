@@ -15,8 +15,21 @@ import { toCSV } from '@/lib/util';
 import { useOpenTask } from '@/shell/drawers';
 import { AssigneePicker } from '@/widgets/AssigneePicker';
 import { BoardChip, Button, Card, CardHeader, Checkbox, DueChip, EmptyState, LinkButton, Menu, Pagination, Pill, Popover, promptText, Spacer, Table, TBody, Td, Th, THead, Tr, usePaged, useSort, Who } from '@/ui';
-import { ORIGIN_LABEL, STATE_LABEL, type MonthRows, type TaskRow } from './filter';
+import { ORIGIN_LABEL, SOON_DAYS, STATE_LABEL, type MonthRows, type TaskRow, type TaskState } from './filter';
 import { ClientBadge, fateWords, Marks, turnStep } from './parts';
+
+/** What the month's own list says when a state leaves it empty while carried work still matches. */
+const OWN_NONE: Record<TaskState, (month: string) => string> = {
+  open: (m) => `None of ${m}’s own tasks are still open.`,
+  late: (m) => `None of ${m}’s own tasks are overdue.`,
+  soon: (m) => `None of ${m}’s own tasks fall due in the next ${SOON_DAYS} days.`,
+  waiting: (m) => `None of ${m}’s own tasks are with the client.`,
+  done: (m) => `None of ${m}’s own tasks are done yet.`,
+  dropped: (m) => `None of ${m}’s own tasks were dropped.`,
+  unassigned: (m) => `None of ${m}’s own tasks are unassigned.`,
+  carried: () => '',
+  pending: () => '',
+};
 
 export const OUTCOME_LABEL: Record<Outcome, string> = { done: 'Done', done_late: 'Done after its month', in_progress: 'In progress', not_started: 'Not started', dropped: 'Dropped' };
 
@@ -321,7 +334,7 @@ export function TaskSections({ data, showBoard = false, empty }: { data: MonthRo
         (empty ?? <EmptyState title="No tasks match these filters" body="Take a filter off, or look at another month." />)
       ) : (
         <>
-          {state === 'carried' ? null : (
+          {state === 'carried' || state === 'pending' ? null : (
             <Section
               title={`${name}: its own work`}
               sub={`${plural(data.own.length, 'task')}${filtered}`}
@@ -332,13 +345,13 @@ export function TaskSections({ data, showBoard = false, empty }: { data: MonthRo
               selectable={selectable}
               selected={selected}
               onToggle={toggle}
-              empty={state ? `None of ${name}’s own tasks are ${STATE_LABEL[state].toLowerCase()}.` : `No task counts toward ${name} for these filters.`}
+              empty={state ? OWN_NONE[state](name) : `No task counts toward ${name} for these filters.`}
             />
           )}
           {data.carry.total > 0 || data.carried.length > 0 ? (
             <Section
               title={data.phase === 'future' ? 'Still open from earlier months' : 'Carried in from earlier months'}
-              sub={`${plural(data.carried.length, 'task')}${state && state !== 'carried' ? filtered : ''} · ${data.phase === 'future' ? `these carry into ${name} unless finished first` : `open when ${name} began, with what happened to each during it`}`}
+              sub={`${plural(data.carried.length, 'task')}${state && state !== 'carried' && state !== 'pending' ? filtered : state === 'pending' ? ' · still not done' : ''} · ${data.phase === 'future' ? `these carry into ${name} unless finished first` : `open when ${name} began, with what happened to each during it`}`}
               rows={data.carried}
               month={data.month}
               showBoard={showBoard}

@@ -1,0 +1,111 @@
+/**
+ * A real Postgres, in process, for the tests: the migrations in supabase/migrations applied to
+ * PGlite, with the two things Supabase provides stood in for (the roles, and `auth.uid()`).
+ *
+ *   const db = await openDb();
+ *   await seedDb(db, tables);
+ *   const anjali = as(db, 'u_anjali');      // a Transport: the same two calls the app makes
+ *   const { tables } = await anjali.pull(null);
+ *
+ * Every call runs as the `authenticated` role with that person's sign-in, exactly as a request
+ * through the API does, so what a test sees is what the database would let that person see.
+ */
+import { PGlite } from '@electric-sql/pglite';
+import { RepoError, type ID, type TableName, type Tables } from '@/domain/types';
+import { SYNCED, sqlName, type Change, type PullResult, type PushResult, type Transport } from '@/data/remote/types';
+
+const SHIM = `
+  create role anon nologin;
+  create role authenticated nologin;
+  create role service_role nologin;
+  create schema auth;
+  create table auth.users (id uuid primary key, email text);
+  create function auth.uid() returns uuid language sql stable as $$
+    select nullif(nullif(current_setting('request.jwt.claims', true), '')::jsonb->>'sub', '')::uuid
+  $$;
+  grant usage on schema auth to anon, authenticated;
+  grant execute on function auth.uid() to anon, authenticated;
+  grant usage on schema public to anon, authenticated;
+`;
+
+/** The migrations as they are on disk, in order: the same files `supabase db push` sends. */
+const MIGRATIONS = import.meta.glob<string>('../../supabase/migrations/*.sql', { query: '?raw', import: 'default', eager: true });
+
+export async function openDb(): Promise<PGlite> {
+  const db = new PGlite();
+  await db.exec(SHIM);
+  for (const file of Object.keys(MIGRATIONS).sort()) await db.exec(MIGRATIONS[file]!);
+  return db;
+}
+
+/** A stable sign-in id for a sample person. */
+export function authIdOf(userId: ID): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < userId.length; i++) {
+    h1 = Math.imul(h1 ^ userId.charCodeAt(i), 0x01000193) >>> 0;
+    h2 = Math.imul(h2 + userId.charCodeAt(i), 0x85ebca6b) >>> 0;
+  }
+  const hex = (h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0')).repeat(2);
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
+}
+
+/** Put the app's tables in the database as they are, and give every person a sign-in. */
+export async function seedDb(db: PGlite, tables: Tables): Promise<void> {
+  // One transaction: the links between rows (a seat to its role, a task to its board) are checked at the end.
+  await db.transaction(async (tx) => {
+    await tx.query(`insert into app.tenants (id, data) select d->>'id', d from jsonb_array_elements($1::jsonb) d`, [JSON.stringify(tables.tenants)]);
+    await tx.query(`insert into app.users (id, data) select d->>'id', d from jsonb_array_elements($1::jsonb) d`, [JSON.stringify(tables.users)]);
+    for (const t of SYNCED) {
+      if (t === 'tenants' || t === 'users') continue;
+      const rows = tables[t] as unknown[];
+      if (!rows.length) continue;
+      await tx.query(`insert into app.${sqlName(t)} (tenant_id, id, data) select d->>'tenantId', d->>'id', d from jsonb_array_elements($1::jsonb) d`, [JSON.stringify(rows)]);
+    }
+    // The sign-ins come last: the trigger on auth.users ties each to its person by email.
+    await tx.query(`insert into auth.users (id, email) select (d->>'id')::uuid, d->>'email' from jsonb_array_elements($1::jsonb) d`, [JSON.stringify(tables.users.map((u) => ({ id: authIdOf(u.id), email: u.email })))]);
+  });
+}
+
+interface PgError {
+  code?: string;
+  message?: string;
+  detail?: string;
+}
+
+function refusal(e: unknown): Error {
+  const pg = e as PgError;
+  if (pg && pg.code === 'P0001') {
+    const kind = pg.detail === 'conflict' || pg.detail === 'not_found' || pg.detail === 'validation' ? pg.detail : 'forbidden';
+    return new RepoError(kind, pg.message ?? 'That was refused.');
+  }
+  return e instanceof Error ? e : new Error(String(e));
+}
+
+async function call<T>(db: PGlite, authId: string | null, sql: string, params: unknown[]): Promise<T> {
+  try {
+    return await db.transaction(async (tx) => {
+      await tx.query(`select set_config('request.jwt.claims', $1, true)`, [JSON.stringify(authId ? { sub: authId, role: 'authenticated' } : {})]);
+      await tx.exec(`set local role ${authId ? 'authenticated' : 'anon'}`);
+      const res = await tx.query<{ out: T }>(sql, params);
+      return res.rows[0]!.out;
+    });
+  } catch (e) {
+    throw refusal(e);
+  }
+}
+
+/** The two calls, made as one person. `null` is somebody who has not signed in. */
+export function as(db: PGlite, userId: ID | null): Transport {
+  const authId = userId ? authIdOf(userId) : null;
+  return {
+    pull: (since: string | null) => call<PullResult>(db, authId, `select public.pull($1::timestamptz) as out`, [since]),
+    push: (changes: Change[]) => call<PushResult>(db, authId, `select public.push($1::jsonb) as out`, [JSON.stringify(changes)]),
+  };
+}
+
+/** Read a table straight from the database, past every rule: what is really stored. */
+export async function stored<K extends TableName>(db: PGlite, table: K): Promise<Tables[K]> {
+  const res = await db.query<{ data: Tables[K][number] }>(`select data from app.${sqlName(table)} order by seq`);
+  return res.rows.map((r) => r.data) as Tables[K];
+}

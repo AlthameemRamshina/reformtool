@@ -1,8 +1,10 @@
 /**
- * The kanban both board pages are made of. One board's page shows its columns; All boards
- * stacks one row of columns per board. Either way a column is a real stage of a real board,
- * and a card moves only between the stages of its own board: there is one frame for the
- * drag, and it asks the same mover a card's menu and the drawer ask.
+ * The kanban both board pages are made of. One board's page shows its own stages as columns.
+ * All boards shows every board's cards together under the kinds of stage (to do, being made,
+ * in review, with the client, done), because boards do not share stages; each card there says
+ * which board it is on and which stage it is in. Either way a card moves only between the
+ * stages of its own board: there is one frame for the drag, and it asks the same mover a
+ * card's menu and the drawer ask.
  */
 import { useMemo, useState, type ReactNode } from 'react';
 import { DndContext, DragOverlay, PointerSensor, pointerWithin, rectIntersection, useDraggable, useDroppable, useSensor, useSensors, type CollisionDetection, type DragEndEvent } from '@dnd-kit/core';
@@ -11,15 +13,18 @@ import { useAct, useView } from '@/data';
 import { assignTask } from '@/data/actions';
 import { canAssignTask, canEditTask } from '@/domain/access';
 import { stepDay } from '@/domain/tasks';
-import type { Board, ID, MonthKey, Stage } from '@/domain/types';
+import type { Board, ID, MonthKey, Stage, StageKind } from '@/domain/types';
 import { fmtMonth, monthName, plural } from '@/lib/dates';
 import { cn } from '@/lib/util';
 import { AssigneePicker } from '@/widgets/AssigneePicker';
 import { Button, DueChip, EmptyState, IconButton, KCard, KColumn, LinkButton, Menu, toast } from '@/ui';
-import { boardCards, type MonthRows, type NotCreatedLine, type TaskRow } from './filter';
+import { boardCards, KIND_NAME, KIND_ORDER, visibleBoards, type MonthRows, type NotCreatedLine, type TaskRow } from './filter';
 import { CardBody, ClientBadge, turnStep, useTaskMover } from './parts';
 
 const PAGE = 30;
+
+/** The columns take what is left of the page under the filters, and never less than a few cards' worth. */
+export const KANBAN_HEIGHT = 'min-h-[420px] flex-1 basis-0';
 
 // Under the pointer first; a card let go between two columns falls to the one it overlaps most.
 const collide: CollisionDetection = (args) => {
@@ -29,20 +34,35 @@ const collide: CollisionDetection = (args) => {
 
 export type MoveCard = (row: TaskRow, stage: Stage) => void;
 
-function Card({ row, month, stages, canMove, onOpen, onMove }: { row: TaskRow; month: MonthKey; stages: Stage[]; canMove: boolean; onOpen: (id: ID) => void; onMove: MoveCard }) {
+/** The id a column of a kind of stage is dropped on, as opposed to a stage's own id. */
+const KIND_DROP = 'kind:';
+/**
+ * The columns of All boards share the width there is. One with cards keeps room for a card to
+ * name its client, board and stage in full; one with none needs only its own name, so a month
+ * that has just begun shows every column without scrolling sideways.
+ */
+const kindWidth = (cards: number) => (cards ? 'min-w-[248px] flex-[1.6] basis-0' : 'min-w-[148px] flex-1 basis-0');
+
+function Card({ row, month, stages, canMove, place, onOpen, onMove }: { row: TaskRow; month: MonthKey; stages: Stage[]; canMove: boolean; place?: boolean; onOpen: (id: ID) => void; onMove: MoveCard }) {
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({ id: row.task.id, data: { boardId: row.task.boardId } });
   return (
     <KCard ref={setNodeRef} {...attributes} {...listeners} dragging={isDragging} onClick={() => onOpen(row.task.id)} data-task={row.task.id} className="touch-none">
-      <CardBody row={row} month={month} />
-      {canMove ? (
-        // The menu is part of the card but not of the drag or the click that opens it.
-        <span className="-mt-1 flex justify-end" onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
-          <Menu
-            trigger={<IconButton icon={ArrowRightLeft} label="Move to another stage" size="xs" variant="ghost" />}
-            items={[{ heading: 'Move to' }, ...stages.map((s) => ({ label: s.name, checked: s.id === row.task.stageId, disabled: s.id === row.task.stageId, onSelect: () => onMove(row, s) }))]}
-          />
-        </span>
-      ) : null}
+      <CardBody
+        row={row}
+        month={month}
+        place={place}
+        end={
+          canMove ? (
+            // The menu is part of the card but not of the drag or the click that opens it.
+            <span className="-my-1 -mr-1.5 flex flex-none" onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+              <Menu
+                trigger={<IconButton icon={ArrowRightLeft} label="Move to another stage" size="xs" variant="ghost" />}
+                items={[{ heading: place ? `Move to, on ${row.info.board?.name ?? 'its board'}` : 'Move to' }, ...stages.map((s) => ({ label: s.name, checked: s.id === row.task.stageId, disabled: s.id === row.task.stageId, onSelect: () => onMove(row, s) }))]}
+              />
+            </span>
+          ) : null
+        }
+      />
     </KCard>
   );
 }
@@ -98,13 +118,71 @@ export function StageColumns({ board, rows, month, onOpen, onMove, className }: 
   );
 }
 
+function KindColumn({ kind, rows, month, onOpen, onMove }: { kind: StageKind; rows: TaskRow[]; month: MonthKey; onOpen: (id: ID) => void; onMove: MoveCard }) {
+  const v = useView();
+  const { setNodeRef, isOver } = useDroppable({ id: `${KIND_DROP}${kind}` });
+  const [limit, setLimit] = useState(PAGE);
+  return (
+    <KColumn ref={setNodeRef} role="group" aria-label={`${KIND_NAME[kind]}: ${plural(rows.length, 'card')}`} data-kind={kind} title={KIND_NAME[kind]} count={rows.length} over={isOver} className={kindWidth(rows.length)}>
+      {rows.slice(0, limit).map((r) => (
+        <Card key={r.task.id} row={r} month={month} stages={v.stagesOf(r.task.boardId)} canMove={canEditTask(v.access, r.task)} place onOpen={onOpen} onMove={onMove} />
+      ))}
+      {rows.length > limit ? (
+        <Button size="sm" variant="ghost" onClick={() => setLimit((n) => n + PAGE)}>
+          Show {Math.min(PAGE, rows.length - limit)} more of {rows.length - limit}
+        </Button>
+      ) : null}
+      {rows.length === 0 ? <p className="px-1.5 py-3 text-xs text-ink3">Nothing here.</p> : null}
+    </KColumn>
+  );
+}
+
+/**
+ * Every board's cards at once, under the kinds of stage rather than the stages themselves:
+ * boards name their stages differently, and one column for each would be a page of columns.
+ * A column is there for every kind a board this person sees has a stage of. Each card says
+ * its board and its real stage.
+ */
+export function KindColumns({ rows, month, onOpen, onMove, className }: { rows: TaskRow[]; month: MonthKey; onOpen: (id: ID) => void; onMove: MoveCard; className?: string }) {
+  const v = useView();
+  const kinds = useMemo(() => {
+    const live = new Set<StageKind>();
+    for (const b of visibleBoards(v)) for (const s of v.stagesOf(b.id)) live.add(s.kind);
+    for (const r of rows) if (r.info.kind) live.add(r.info.kind);
+    return KIND_ORDER.filter((k) => live.has(k));
+  }, [v, rows]);
+  const byKind = useMemo(() => {
+    const m = new Map<StageKind | 'none', TaskRow[]>();
+    for (const r of rows) m.set(r.info.kind ?? 'none', [...(m.get(r.info.kind ?? 'none') ?? []), r]);
+    return m;
+  }, [rows]);
+  // A card whose stage is gone altogether still has to be somewhere it can be seen and moved from.
+  const stray = byKind.get('none') ?? [];
+  return (
+    <div role="group" aria-label="All boards, by kind of stage" className={cn('flex flex-none gap-3 overflow-x-auto pb-1', className)}>
+      {stray.length ? (
+        <KColumn title="No stage" count={stray.length} className={kindWidth(stray.length)}>
+          {stray.map((r) => (
+            <Card key={r.task.id} row={r} month={month} stages={v.stagesOf(r.task.boardId)} canMove={canEditTask(v.access, r.task)} place onOpen={onOpen} onMove={onMove} />
+          ))}
+        </KColumn>
+      ) : null}
+      {kinds.map((k) => (
+        <KindColumn key={k} kind={k} rows={byKind.get(k) ?? []} month={month} onOpen={onOpen} onMove={onMove} />
+      ))}
+    </div>
+  );
+}
+
 /**
  * The drag around any number of boards' columns. A drop on a stage of the card's own board
  * goes to the mover, which asks what a move back or a move to the client has to ask and
  * shows the action's refusal. A drop on another board's stage is refused here, in words:
- * a task belongs to one board, and no action moves it to another.
+ * a task belongs to one board, and no action moves it to another. A drop on a column that
+ * stands for a kind of stage goes to the card's own board's first stage of that kind, and is
+ * refused in words when that board has none.
  */
-export function KanbanFrame({ cards, month, children }: { cards: TaskRow[]; month: MonthKey; children: (onMove: MoveCard) => ReactNode }) {
+export function KanbanFrame({ cards, month, place, children }: { cards: TaskRow[]; month: MonthKey; place?: boolean; children: (onMove: MoveCard) => ReactNode }) {
   const v = useView();
   const mover = useTaskMover();
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
@@ -116,8 +194,22 @@ export function KanbanFrame({ cards, month, children }: { cards: TaskRow[]; mont
     setDragId(null);
     if (!e.over) return;
     const row = cards.find((r) => r.task.id === e.active.id);
-    const stage = v.stage(String(e.over.id));
-    if (!row || !stage || stage.archivedAt) return;
+    if (!row) return;
+    const over = String(e.over.id);
+    if (over.startsWith(KIND_DROP)) {
+      // A column of a kind stands for a different stage on each board: the card goes to its own board's first stage of that kind.
+      const kind = over.slice(KIND_DROP.length) as StageKind;
+      if (row.info.kind === kind) return;
+      const to = v.stagesOf(row.task.boardId).find((s) => s.kind === kind);
+      if (!to) {
+        toast.error(`${row.info.board?.name ?? 'Its board'} has no “${KIND_NAME[kind]}” stage`, { description: `“${row.task.title}” stays in ${row.info.stage?.name ?? 'its stage'}.` });
+        return;
+      }
+      onMove(row, to);
+      return;
+    }
+    const stage = v.stage(over);
+    if (!stage || stage.archivedAt) return;
     if (stage.boardId !== row.task.boardId) {
       const own = v.board(row.task.boardId)?.name ?? 'its own';
       toast.error(`${stage.name} is a stage of ${v.board(stage.boardId)?.name ?? 'another board'}`, { description: `“${row.task.title}” is on the ${own} board, and moves only between that board’s stages.` });
@@ -133,7 +225,7 @@ export function KanbanFrame({ cards, month, children }: { cards: TaskRow[]; mont
         <DragOverlay dropAnimation={null}>
           {dragged ? (
             <KCard className="rotate-1 cursor-grabbing shadow-fly">
-              <CardBody row={dragged} month={month} />
+              <CardBody row={dragged} month={month} place={place} />
             </KCard>
           ) : null}
         </DragOverlay>
@@ -215,6 +307,28 @@ export function BookLine({ data, pending }: { data: MonthRows; pending: NotCreat
       {waiting ? ` · ${waiting} not created yet` : ''}
       {carry.total ? ` · ${carry.total} carried in (${carry.cleared} cleared in ${monthName(data.month)}, ${carry.dropped} dropped, ${carry.stillOpen} still open)` : ' · nothing carried in'}
     </p>
+  );
+}
+
+/**
+ * What stands over the columns on both board pages: the month's line and, at its end, the way
+ * to the work that has no owner. The tray opens on asking, so the columns keep the page.
+ */
+export function BoardHead({ data, pending, unassigned, onOpen }: { data: MonthRows; pending: NotCreatedLine[]; unassigned: TaskRow[]; onOpen: (id: ID) => void }) {
+  const v = useView();
+  const [tray, setTray] = useState(false);
+  return (
+    <>
+      <div className="flex flex-none flex-wrap items-center gap-x-3 gap-y-1.5">
+        <BookLine data={data} pending={pending} />
+        {unassigned.length ? (
+          <Button size="xs" aria-expanded={tray} className="ml-auto" onClick={() => setTray((x) => !x)}>
+            {tray ? 'Hide' : v.scope('tasks.assign') === 'none' ? 'Show' : 'Assign'} {unassigned.length} unassigned
+          </Button>
+        ) : null}
+      </div>
+      {tray ? <UnassignedTray rows={unassigned} onOpen={onOpen} /> : null}
+    </>
   );
 }
 

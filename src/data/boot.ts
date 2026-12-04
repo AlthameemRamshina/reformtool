@@ -7,10 +7,13 @@
  */
 import { dateOfTs } from '@/lib/dates';
 import { now, subscribeClock } from './clock';
+import { reportProblem } from './hooks';
 import { runJobs } from './jobs';
 import { buildReform } from './reform';
+import { isRemote } from './remote/config';
+import { connect, runMonth } from './remote/live';
 import { buildSeed } from './seed';
-import { initStore, replaceAll } from './store';
+import { initStore, replaceAll, store } from './store';
 
 /** The data is built around "today" in the first tenant's timezone. */
 const SEED_TZ = 'Asia/Kolkata';
@@ -26,9 +29,30 @@ function build() {
 
 let booted: Promise<void> | null = null;
 
+/** Start-up with a database behind the app: whoever is signed in gets their workspace from it. */
+async function bootRemote(): Promise<void> {
+  // The Supabase library is fetched only by the build that uses it.
+  const { supabaseBackend } = await import('./remote/supabase');
+  await connect(supabaseBackend(), { onProblem: reportProblem });
+  // A tab left open over midnight on the last day still gets the new month's work.
+  if (typeof window !== 'undefined') {
+    let last = dateOfTs(now(), SEED_TZ);
+    window.setInterval(() => {
+      const d = dateOfTs(now(), SEED_TZ);
+      if (d !== last) {
+        last = d;
+        runMonth();
+      }
+    }, 60_000);
+  }
+}
+
 export function boot(): Promise<void> {
+  if (isRemote()) return (booted ??= bootRemote());
   return (booted ??= (async () => {
-    await initStore({ seed: build });
+    // Data that is already loaded is kept: the tests fill the store before the app starts, and
+    // the first screen a test file opens must not put the starting data back over it.
+    if (!store.getState().ready) await initStore({ seed: build });
     runJobs();
     // Moving the clock is the same as time passing: whatever is due by then gets done.
     subscribeClock(() => runJobs());
@@ -48,6 +72,7 @@ export function boot(): Promise<void> {
 
 /** Throw the data away and build the starting set again around the current (possibly moved) date. */
 export async function resetDemo(): Promise<void> {
+  if (isRemote()) return;
   await replaceAll(build());
   runJobs();
 }

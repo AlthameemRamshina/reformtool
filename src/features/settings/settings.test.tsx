@@ -34,7 +34,7 @@ describe('who can open which settings page', () => {
     const { url } = await openApp('/settings', SEED.ownerUserId);
     const nav = await screen.findByRole('navigation', { name: 'Settings pages' });
     await waitFor(() => expect(url()).toBe('/settings/workspace'));
-    expect(within(nav).getAllByRole('link').map((l) => l.getAttribute('href'))).toEqual(['/settings/workspace', '/settings/roles', '/settings/boards', '/settings/catalogue', '/settings/leads', '/settings/hr', '/settings/audit']);
+    expect(within(nav).getAllByRole('link').map((l) => l.getAttribute('href'))).toEqual(['/settings/workspace', '/settings/people', '/settings/roles', '/settings/boards', '/settings/catalogue', '/settings/leads', '/settings/hr', '/settings/audit']);
     expect(await screen.findByLabelText(/^Workspace name/)).toHaveValue('Reform Media');
   });
 
@@ -97,7 +97,8 @@ describe('roles', () => {
     await waitFor(() => expect(url()).toContain(`role=${role.id}`));
 
     // Give it to a person, from the people list.
-    await user.click(screen.getByRole('tab', { name: /People/ }));
+    await user.click(within(pages()).getByRole('link', { name: /People and access/ }));
+    await waitFor(() => expect(url()).toBe('/settings/people'));
     await user.selectOptions(await screen.findByRole('combobox', { name: 'Role of Minha Ashraf' }), 'Junior sales');
     expect(await screen.findByText('Make Minha Ashraf a Junior sales?')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Change role' }));
@@ -139,7 +140,7 @@ describe('roles', () => {
     const hr = tables().roles.find((r) => r.id === 'role_hr')!;
     await saveRole({ id: hr.id, name: hr.name, permissions: { ...hr.permissions, 'settings.roles': true } });
 
-    await openApp('/settings/roles?tab=people', 'u_divya');
+    await openApp('/settings/people', 'u_divya');
     const founder = await screen.findByRole('combobox', { name: 'Role of Aisha Rahman' });
     expect(founder).toBeDisabled();
     expect(screen.getByText('Only an owner can give or take away the owner role.')).toBeInTheDocument();
@@ -185,14 +186,16 @@ describe('roles', () => {
   });
 
   it('the last owner cannot be demoted, and a role people hold cannot be deleted', async () => {
-    const { user } = await openApp('/settings/roles?tab=people', SEED.ownerUserId);
+    // The people list used to be a tab of the roles page: the old address still lands on it.
+    const { user, url } = await openApp('/settings/roles?tab=people', SEED.ownerUserId);
+    await waitFor(() => expect(url()).toBe('/settings/people'));
     const own = await screen.findByRole('combobox', { name: 'Role of Aisha Rahman' });
     expect(own).toBeDisabled();
     expect(screen.getByText('The workspace needs at least one owner. Make someone else an owner first.')).toBeInTheDocument();
     await expect(setPersonRole('u_aisha', 'role_sales')).rejects.toThrow('The workspace needs at least one owner.');
     expect(tables().members.find((m) => m.userId === 'u_aisha' && m.tenantId === REFORM)!.roleId).toBe('role_founder');
 
-    await user.click(screen.getByRole('tab', { name: /Roles/ }));
+    await user.click(within(pages()).getByRole('link', { name: /^Roles/ }));
     await user.click(await screen.findByRole('button', { name: /^Sales/ }));
     expect(await screen.findByText('3 people hold this role. Give them another role first.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Delete role' })).toBeDisabled();
@@ -549,13 +552,13 @@ describe('unsaved changes', () => {
     await user.type(name, ' Group');
     expect(screen.getByText('You have unsaved changes')).toBeInTheDocument();
 
-    await user.click(within(pages()).getByRole('link', { name: /People and roles/ }));
+    await user.click(within(pages()).getByRole('link', { name: /^Roles/ }));
     expect(await screen.findByText('Leave without saving?')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Stay' }));
     expect(url()).toBe('/settings/workspace');
     expect(name).toHaveValue('Reform Media Group');
 
-    await user.click(within(pages()).getByRole('link', { name: /People and roles/ }));
+    await user.click(within(pages()).getByRole('link', { name: /^Roles/ }));
     await user.click(await screen.findByRole('button', { name: 'Leave' }));
     await waitFor(() => expect(url()).toBe('/settings/roles'));
     expect(tables().tenants.find((x) => x.id === REFORM)!.name).toBe('Reform Media');
@@ -596,7 +599,7 @@ describe('other workspaces', () => {
     await open('/settings/roles');
     expect(within(await screen.findByRole('list', { name: 'Roles' })).getAllByRole('listitem')).toHaveLength(tables().roles.filter((r) => r.tenantId === tenant.id).length);
 
-    await open('/settings/roles?tab=people');
+    await open('/settings/people');
     expect(await screen.findByRole('combobox', { name: 'Role of Sana Kareem' })).toBeDisabled();
 
     await open('/settings/boards');

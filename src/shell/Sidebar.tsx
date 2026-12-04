@@ -4,14 +4,15 @@
  * each icon's pages fly out beside it.
  */
 import { useMemo, useState, type ReactNode } from 'react';
-import { Building2, ChevronDown, ChevronRight, ChevronsLeft, ChevronsRight, FlaskConical, LogOut, Plus, Settings, ShieldCheck, Star, Trash2, UserRound } from 'lucide-react';
+import { Building2, ChevronDown, ChevronRight, ChevronsLeft, ChevronsRight, FlaskConical, KeyRound, LogOut, Plus, Settings, ShieldCheck, Star, Trash2, UserRound } from 'lucide-react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { membershipsOf, signOut, store, switchTenant, useAct, useNow, useSessionState, useView, viewAs, type View } from '@/data';
+import { isLive, isRemote, membershipsOf, signOut, store, switchTenant, useAct, useNow, useSessionState, useView, viewAs, type View } from '@/data';
 import { deleteView } from '@/data/actions';
 import type { SavedView } from '@/domain/types';
 import { cn, sortBy } from '@/lib/util';
 import { Avatar, confirm, Icon, Menu, Tooltip, type MenuEntry } from '@/ui';
 import { canOpen, visibleNav, type NavItem, type VisibleSection } from './nav';
+import { PasswordDialog } from './Password';
 import { countView, isViewActive, SaveViewDialog } from './views';
 
 /** The page of the list a path belongs to: the longest link that is a prefix of it. */
@@ -161,8 +162,11 @@ function UserCard({ v, folded, onDemo }: { v: View; folded: boolean; onDemo: () 
   const realUser = st.kind === 'ok' ? st.realUser : v.session.user;
   const acting = st.kind === 'ok' && st.acting;
   const seats = useMemo(() => membershipsOf(store.getState().tables, realUser.id).filter((s) => s.tenant.status === 'active'), [realUser.id, v.version]);
+  const [password, setPassword] = useState(false);
+  const live = isRemote();
   const items: MenuEntry[] = [
-    { label: 'My profile', icon: UserRound, onSelect: () => navigate(`/hr/people/${v.me}`) },
+    isLive('/hr/people') && { label: 'My profile', icon: UserRound, onSelect: () => navigate(`/hr/people/${v.me}`) },
+    live && { label: 'Change password', icon: KeyRound, onSelect: () => setPassword(true) },
     acting && { label: `Back to ${realUser.name.split(' ')[0]}`, icon: UserRound, onSelect: () => viewAs(null) },
     seats.length > 1 && 'separator',
     seats.length > 1 && { heading: 'Workspaces' },
@@ -179,8 +183,8 @@ function UserCard({ v, folded, onDemo }: { v: View; folded: boolean; onDemo: () 
         }))
       : []),
     'separator',
-    realUser.platformAdmin && { label: 'Platform console', icon: ShieldCheck, onSelect: () => navigate('/platform') },
-    { label: 'Demo tools', icon: FlaskConical, hint: 'Ctrl .', onSelect: onDemo },
+    !live && realUser.platformAdmin && { label: 'Platform console', icon: ShieldCheck, onSelect: () => navigate('/platform') },
+    !live && { label: 'Demo tools', icon: FlaskConical, hint: 'Ctrl .', onSelect: onDemo },
     'separator',
     {
       label: 'Sign out',
@@ -191,6 +195,13 @@ function UserCard({ v, folded, onDemo }: { v: View; folded: boolean; onDemo: () 
       },
     },
   ];
+  // A group left empty takes its dividing line with it.
+  const menu = items.filter((it, i, all) => {
+    if (it !== 'separator') return true;
+    const before = all.slice(0, i).filter(Boolean);
+    const after = all.slice(i + 1).filter(Boolean);
+    return before.length > 0 && before[before.length - 1] !== 'separator' && after.some((x) => x !== 'separator');
+  });
   const person = v.session.user;
   const trigger = folded ? (
     <button type="button" aria-label={`${person.name}: account menu`} className="ui-press mt-1.5 rounded-full">
@@ -206,7 +217,12 @@ function UserCard({ v, folded, onDemo }: { v: View; folded: boolean; onDemo: () 
       <Icon icon={ChevronDown} size={14} strokeWidth={2} className="text-ink3" />
     </button>
   );
-  return <Menu trigger={trigger} items={items} side="top" align={folded ? 'start' : 'end'} width={220} />;
+  return (
+    <>
+      <Menu trigger={trigger} items={menu} side="top" align={folded ? 'start' : 'end'} width={220} />
+      {live ? <PasswordDialog open={password} onOpenChange={setPassword} /> : null}
+    </>
+  );
 }
 
 export interface SidebarProps {

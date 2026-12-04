@@ -6,6 +6,7 @@
  * backend the server's clock takes this module's place.
  */
 import { dateOfTs, timeOfTs, tsOf, type HHMM, type ISODate, type TS } from '@/lib/dates';
+import { isRemote } from './remote/config';
 
 const KEY = 'ws.clock.offset';
 let offset = 0;
@@ -19,7 +20,9 @@ function storage(): Storage | null {
   }
 }
 
-const saved = storage()?.getItem(KEY);
+// A moved clock is a demo tool. With a database behind the app the time is the real time,
+// whatever an earlier demo on this address left saved.
+const saved = isRemote() ? null : storage()?.getItem(KEY);
 if (saved) offset = Number(saved) || 0;
 
 export function nowMs(): number {
@@ -50,6 +53,7 @@ function setOffset(ms: number): void {
 
 /** Make "now" fall on another date, at a given time or the current time of day. Null returns to the real clock. */
 export function travelTo(date: ISODate | null, tz: string, time?: HHMM): void {
+  if (isRemote()) return;
   if (date == null) return setOffset(0);
   const t = time ?? timeOfTs(Date.now(), tz);
   setOffset(Date.parse(tsOf(date, t, tz)) - Date.now());

@@ -54,12 +54,11 @@ function renewalReminders(c: Ctx): void {
 function leadSla(c: Ctx): void {
   const sla = c.tenant.settings.newLeadSlaMin;
   const stageType = new Map(c.all('leadStages').map((s) => [s.id, s.type]));
-  const roles = c.all('roles');
   const assigners = c
     .all('members')
     .filter((m) => m.status === 'active')
     .filter((m) => {
-      const r = roles.find((x) => x.id === m.roleId);
+      const r = c.accessOf(m);
       return r != null && can(r, 'leads.assign');
     })
     .map((m) => m.userId);
@@ -71,6 +70,11 @@ function leadSla(c: Ctx): void {
     if (l.ownerId) c.notifyOnce(l.ownerId, 'lead', title, 'Nobody has answered this lead yet.', link);
     else for (const u of assigners) c.notifyOnce(u, 'lead', title, 'Nobody owns this lead yet.', link);
   }
+}
+
+/** The monthly run alone, for one workspace: what the database-backed app runs when someone who plans for the whole agency arrives. */
+export function runMonthFor(tenantId: ID): number {
+  return asSystem(tenantId, (c: Ctx) => monthlyRun(c));
 }
 
 export function runJobs(): JobReport[] {

@@ -45,11 +45,14 @@ function viewOf(userId: ID, today: ISODate = TODAY): View {
   return buildView(tables(), st.session, today, store.getState().version);
 }
 
+/** Who "the Management" of the job descriptions is: the founder, named on 5 December 2026. */
+const FOUNDER_NAME = 'Ramshina Mahmood';
+
 /** The job descriptions, as they read: name, title, who the person reports to. */
 const TEAM_AS_WRITTEN: Array<[name: string, title: string, reportsTo: string]> = [
-  ['Fasna', 'Operations manager', 'Management'],
+  ['Fasna', 'Operations manager', FOUNDER_NAME],
   ['Aparna', 'HR & accounts', 'Fasna'],
-  ['Shajan', 'Video creative director', 'Management'],
+  ['Shajan', 'Video creative director', FOUNDER_NAME],
   ['Shifana', 'Production coordinator', 'Fasna'],
   ['Adhila', 'Assistant production coordinator', 'Shifana'],
   ['Adharsh', 'Videographer', 'Shifana'],
@@ -100,9 +103,12 @@ describe('Reform Media’s workspace: what the documents say', () => {
     expect(team.filter((m) => m.hr.employment === 'intern').map((m) => userName(m.userId))).toEqual(['Nazim', 'Ayisha Shaima']);
   });
 
-  it('gives the owner’s seat to “Management”, because the documents name nobody there', () => {
+  it('gives the owner’s seat to the founder by name, on the same id as before', () => {
     const owner = T.members.find((m) => m.userId === REFORM.ownerUserId)!;
-    expect(userName(owner.userId)).toBe('Management');
+    expect(REFORM.ownerUserId).toBe('u_management');
+    expect(userName(owner.userId)).toBe(FOUNDER_NAME);
+    expect(owner.title).toBe('Founder');
+    expect(T.tenants[0].name).toBe('Reform Media');
     expect(T.roles.find((r) => r.id === owner.roleId)?.system).toBe('owner');
     expect(owner.managerId).toBeNull();
     expect(T.members.filter((m) => T.roles.find((r) => r.id === m.roleId)?.system === 'owner')).toHaveLength(1);
@@ -157,8 +163,27 @@ describe('Reform Media’s workspace: nothing invented', () => {
   it('fills only the tables the documents and a working set-up need', () => {
     const filled = (Object.keys(T) as TableName[]).filter((name) => T[name].length > 0).sort();
     expect(filled).toEqual(
-      ['boards', 'clientNotes', 'clients', 'expenseCategories', 'holidays', 'industries', 'leadSources', 'leadStages', 'leaveTypes', 'lostReasons', 'members', 'planVersions', 'retainers', 'roles', 'services', 'shifts', 'stages', 'tenants', 'users'].sort(),
+      ['boards', 'clientNotes', 'clients', 'expenseCategories', 'holidays', 'industries', 'leadSources', 'leadStages', 'leaveTypes', 'lostReasons', 'members', 'planVersions', 'retainers', 'roles', 'savedViews', 'services', 'shifts', 'stages', 'tenants', 'users'].sort(),
     );
+  });
+
+  it('starts everyone with favourite views of the work: four by state, then one for each real client', () => {
+    const views = [...T.savedViews].sort((a, b) => a.position - b.position);
+    expect(views.slice(0, 4).map((s) => [s.name, s.query])).toEqual([
+      ['Overdue', 'state=late'],
+      ['Coming up', 'state=soon'],
+      ['Still not done', 'state=open'],
+      ['Pending from last month', 'state=pending'],
+    ]);
+    // One for each client and no other: the name is the client's, and it opens that client's tasks.
+    expect(views.slice(4).map((s) => [s.name, s.query])).toEqual(T.clients.map((c) => [c.name, `client=${c.id}`]));
+    expect(views).toHaveLength(4 + 9);
+    for (const s of views) {
+      expect(s.path, s.name).toBe('/projects');
+      expect(s.ownerId, s.name).toBe(REFORM.ownerUserId);
+      expect([s.visibility, s.pinned, s.showCount], s.name).toEqual(['everyone', true, true]);
+    }
+    expect(new Set(views.map((s) => s.id)).size).toBe(views.length);
   });
 
   it('makes up nothing about a person: no phone, address, birthday, salary, code or documents', () => {
