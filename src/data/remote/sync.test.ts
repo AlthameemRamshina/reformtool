@@ -17,7 +17,7 @@ import type { ID, Tables } from '@/domain/types';
 import { as, openDb, seedDb } from '@/test/pg';
 import { addTaskComment, createTask, deleteBoard, invitePerson, moveTask, setBoardPeople, setPersonAccess } from '@/data/actions';
 import { RepoError } from '@/domain/types';
-import { authIdOf, stored } from '@/test/pg';
+import { authIdOf, giveSignIn, stored } from '@/test/pg';
 import { refresh, settled, start, stop } from './sync';
 import { SYNCED, type Change } from './types';
 
@@ -181,10 +181,15 @@ describe('adding a person', () => {
     expect((await stored(db, 'users')).find((u) => u.id === added.user.id)!.email).toBe('devika@reform.example');
     stop();
 
-    // Nobody can arrive as her until a sign-in exists for that email.
+    // Nobody can arrive as her until she has a sign-in.
     await expect(as(db, added.user.id).pull(null)).rejects.toThrow(/not linked to a person/);
-    // The sign-in is made (scripts/workspace.mjs does this); the database ties it to her by the email.
-    await db.query(`insert into auth.users (id, email) values ($1, $2)`, [authIdOf(added.user.id), 'devika@reform.example']);
+    // Somebody asking Supabase for an account with her email does not become her: an account counts only once it is tied to the person.
+    await db.query(`insert into auth.users (id, email) values ($1, $2)`, [authIdOf('a stranger'), 'devika@reform.example']);
+    await expect(as(db, 'a stranger').pull(null)).rejects.toThrow(/not linked to a person/);
+    await expect(as(db, 'a stranger').push([])).rejects.toThrow(/not linked to a person/);
+    await db.query(`delete from auth.users where id = $1`, [authIdOf('a stranger')]);
+    // The sign-in is made and tied to her (scripts/workspace.mjs does this).
+    await giveSignIn(db, added.user.id, 'devika@reform.example');
 
     await enter(added.user.id);
     expect((await stored(db, 'members')).find((m) => m.id === seat.id)!.status).toBe('active');

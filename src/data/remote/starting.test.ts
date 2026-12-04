@@ -6,7 +6,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import type { PGlite } from '@electric-sql/pglite';
 import { setNowForTests } from '@/data/clock';
 import { REFORM } from '@/data/reform';
-import { as, authIdOf, openDb } from '@/test/pg';
+import { as, giveSignIn, openDb } from '@/test/pg';
 import { compare, seedStatement, startingRows, TABLES, type StartingRows } from './starting';
 
 let db: PGlite;
@@ -19,8 +19,8 @@ beforeAll(async () => {
   db = await openDb();
   const { query, doc } = seedStatement(start.tables);
   await db.query(query, [JSON.stringify(doc)]);
-  // The sign-ins, made after the people as the script makes them: the database ties each to its person by email.
-  for (const u of rowsOf('users')) await db.query(`insert into auth.users (id, email) values ($1, $2)`, [authIdOf(u.id as string), u.email]);
+  // The sign-ins, made after the people and tied to them, as the script does it.
+  for (const u of rowsOf('users')) await giveSignIn(db, u.id as string, u.email as string);
 }, 120_000);
 
 describe('the workspace that goes into the database', () => {

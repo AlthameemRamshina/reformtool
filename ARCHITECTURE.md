@@ -455,7 +455,9 @@ commit is sent on.
 - The API is two functions, callable only by someone signed in. `pull(since)` answers with
   the caller's id and every row they may see (or what changed since, and what is gone).
   `push(changes)` saves a set of rows, all or none. Both decide from `auth.uid()` alone: the
-  person is whoever the sign-in belongs to (`app.users.auth_id`), their permissions are their
+  person is whoever the sign-in belongs to (`app.users.auth_id`, written only by
+  `scripts/workspace.mjs`: Supabase will make an account for any email anyone asks for, and
+  such an account is nobody until it is tied to a person by hand), their permissions are their
   role with their own laid over it (`app.ctx`), and nothing the browser says about who it is
   counts. The read rules are the SQL twins of `view.ts` and `domain/access.ts`
   (`app.see_task`, `app.see_client`, `app.mask_member`, …; the list per table is
@@ -516,7 +518,9 @@ through the API does. `data/remote/sync.test.ts` proves that every sample person
 tenants is handed exactly the View the in-browser store builds for them, and that the walls
 hold; `live.test.ts` covers arriving, sign-in, sign-out, the monthly run and the navigation;
 `starting.test.ts` loads Reform's real rows the way `seed` does; `supabase.test.ts` runs the
-real Supabase library against a stood-in network. A rule changed in `view.ts` or `access.ts`
+real Supabase library against a stood-in network; `shell/signin-live.test.tsx` walks the
+database-backed app's front door on screen (the sign-in form, what a person lands on, signing
+out), with `setBackendForTests` in `data/boot.ts` putting a stand-in where Supabase goes. A rule changed in `view.ts` or `access.ts`
 must be changed in the migration too (a new migration file), and the first of those tests
 fails until it is.
 

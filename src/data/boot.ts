@@ -11,7 +11,7 @@ import { reportProblem } from './hooks';
 import { runJobs } from './jobs';
 import { buildReform } from './reform';
 import { isRemote } from './remote/config';
-import { connect, runMonth } from './remote/live';
+import { connect, runMonth, type Backend } from './remote/live';
 import { buildSeed } from './seed';
 import { initStore, replaceAll, store } from './store';
 
@@ -29,11 +29,19 @@ function build() {
 
 let booted: Promise<void> | null = null;
 
+let stoodIn: Backend | null = null;
+/** Tests only: start the database-backed app with something else standing where Supabase does. Null puts things back. */
+export function setBackendForTests(backend: Backend | null): void {
+  stoodIn = backend;
+  booted = null;
+}
+
 /** Start-up with a database behind the app: whoever is signed in gets their workspace from it. */
 async function bootRemote(): Promise<void> {
   // The Supabase library is fetched only by the build that uses it.
-  const { supabaseBackend } = await import('./remote/supabase');
-  await connect(supabaseBackend(), { onProblem: reportProblem });
+  const link = stoodIn ?? (await import('./remote/supabase')).supabaseBackend();
+  await connect(link, { onProblem: reportProblem, watch: stoodIn ? false : undefined });
+  if (stoodIn) return;
   // A tab left open over midnight on the last day still gets the new month's work.
   if (typeof window !== 'undefined') {
     let last = dateOfTs(now(), SEED_TZ);

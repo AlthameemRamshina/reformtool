@@ -97,14 +97,28 @@ async function app() {
 
 // ---------------------------------------------------------------- sign-ins
 
-/** Give a person a sign-in with no password yet. The database ties it to them by its email. */
+/**
+ * Give a person a sign-in with no password yet, and tie it to them.
+ *
+ * Supabase will make an account for any email anybody asks for, so an account only counts
+ * once its id is written on the person's row here. An account that already uses the email
+ * without being tied to anyone was not made by this script: it is removed and a fresh one made,
+ * so nobody who made it keeps a way in.
+ */
 async function createSignIn(email) {
-  const made = await auth('POST', '/admin/users', { email, email_confirm: true });
-  if (!made.ok && !/already (been )?registered|email_exists/i.test(`${made.json?.error_code ?? ''} ${authError(made)}`)) throw new Error(`Could not create the sign-in for ${email}: ${authError(made)}`);
-  // Belt and braces: tie any sign-in to the person with the same email, whichever was made first.
-  await sql(`update app.users u set auth_id = a.id from auth.users a where u.auth_id is null and lower(a.email) = u.email`);
-  const [row] = await sql(`select auth_id from app.users where email = lower($1)`, [email]);
-  if (!row?.auth_id) throw new Error(`The sign-in for ${email} was made but could not be tied to the person.`);
+  const address = email.trim().toLowerCase();
+  const [person] = await sql(`select id, auth_id from app.users where email = $1`, [address]);
+  if (!person) throw new Error(`Nobody in the workspace uses ${address}.`);
+  if (person.auth_id) return person.auth_id;
+  for (const stray of await sql(`select id from auth.users where lower(email) = $1`, [address])) {
+    const gone = await auth('DELETE', `/admin/users/${stray.id}`);
+    if (!gone.ok) throw new Error(`An account nobody owns already uses ${address} and could not be removed: ${authError(gone)}`);
+  }
+  const made = await auth('POST', '/admin/users', { email: address, email_confirm: true });
+  if (!made.ok || !made.json?.id) throw new Error(`Could not create the sign-in for ${address}: ${authError(made)}`);
+  await sql(`update app.users set auth_id = $1::uuid where id = $2 and auth_id is null`, [made.json.id, person.id]);
+  const [row] = await sql(`select auth_id from app.users where id = $1`, [person.id]);
+  if (row?.auth_id !== made.json.id) throw new Error(`The sign-in for ${address} was made but could not be tied to the person.`);
   return row.auth_id;
 }
 
@@ -140,7 +154,7 @@ async function seed() {
     );
   }
   const made = await signInsForEveryone();
-  console.log(made ? `${made} sign-in${made === 1 ? '' : 's'} made. None has a password yet: set one with "password <email>".` : 'Everyone already has a sign-in.');
+  console.log(made ? `${made} sign-in${made === 1 ? '' : 's'} made. None has a password anyone knows yet: set one with "password <email>".` : 'Everyone already has a sign-in.');
 }
 
 // ---------------------------------------------------------------- people
@@ -148,7 +162,7 @@ async function seed() {
 async function people() {
   const rows = await sql(`
     select u.data->>'name' as name, r.data->>'name' as role, m.status, u.email,
-           a.id is not null as sign_in, coalesce(a.encrypted_password, '') <> '' as password, a.last_sign_in_at
+           a.id is not null as sign_in, a.raw_app_meta_data->>'password_set_at' as password_set_at
       from app.users u
       join app.members m on m.user_id = u.id
       join app.roles r on r.tenant_id = m.tenant_id and r.id = m.role_id
@@ -159,7 +173,8 @@ async function people() {
   const cols = ['name', 'role', 'email'];
   console.log(cols.map((c) => c.toUpperCase().padEnd(w(c))).join('  ') + '  CAN SIGN IN');
   for (const r of rows) {
-    const state = r.status !== 'active' && r.status !== 'invited' ? 'switched off' : !r.sign_in ? 'no sign-in yet' : !r.password ? 'no password yet' : r.last_sign_in_at ? `yes, last on ${String(r.last_sign_in_at).slice(0, 10)}` : 'yes, never has';
+    // Supabase gives a new account a random password nobody knows, so "has a password" is only what was set here.
+    const state = r.status !== 'active' && r.status !== 'invited' ? 'switched off' : !r.sign_in ? 'no sign-in yet' : !r.password_set_at ? 'no password yet' : `yes (password set ${String(r.password_set_at).slice(0, 10)})`;
     console.log(cols.map((c) => String(r[c] ?? '').padEnd(w(c))).join('  ') + '  ' + state);
   }
 }
@@ -167,7 +182,7 @@ async function people() {
 // ---------------------------------------------------------------- password
 
 /** Read a line from the terminal without showing it. */
-function hidden(prompt) {
+export function hidden(prompt) {
   return new Promise((resolve, reject) => {
     const { stdin, stdout } = process;
     stdout.write(prompt);
@@ -205,7 +220,7 @@ async function password(email) {
   if (first.length < 10) stop('That is shorter than 10 characters. Nothing was changed.');
   const again = await hidden('The same again: ');
   if (first !== again) stop('The two did not match. Nothing was changed.');
-  const res = await auth('PUT', `/admin/users/${id}`, { password: first });
+  const res = await auth('PUT', `/admin/users/${id}`, { password: first, email_confirm: true, app_metadata: { password_set_at: new Date().toISOString() } });
   if (!res.ok) stop(`Supabase did not take that password: ${authError(res)}`);
   console.log(`${person.name} can now sign in with ${email} and that password. They can change it from the menu under their name.`);
 }
@@ -218,8 +233,13 @@ async function email(from, to) {
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(to)) stop(`${to} does not look like an email address.`);
   const [person] = await sql(`select u.id, u.auth_id, u.data->>'name' as name from app.users u where u.email = lower($1)`, [from]);
   if (!person) stop(`Nobody in the workspace signs in with ${from}. Run "people" to see the emails.`);
-  const [taken] = await sql(`select 1 as x from app.users where email = $1 union all select 1 from auth.users where lower(email) = $1 limit 1`, [to]);
+  const [taken] = await sql(`select 1 as x from app.users where email = $1`, [to]);
   if (taken) stop(`${to} is already somebody's sign-in.`);
+  // An account on that address that is tied to nobody was not made here: it goes, so the address is free.
+  for (const stray of await sql(`select a.id from auth.users a where lower(a.email) = $1 and not exists (select 1 from app.users u where u.auth_id = a.id)`, [to])) {
+    const gone = await auth('DELETE', `/admin/users/${stray.id}`);
+    if (!gone.ok) stop(`An account nobody owns already uses ${to} and could not be removed: ${authError(gone)}`);
+  }
   if (person.auth_id) {
     const res = await auth('PUT', `/admin/users/${person.auth_id}`, { email: to, email_confirm: true });
     if (!res.ok) stop(`Supabase did not take that address: ${authError(res)}`);

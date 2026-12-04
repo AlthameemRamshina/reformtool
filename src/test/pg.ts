@@ -62,9 +62,16 @@ export async function seedDb(db: PGlite, tables: Tables): Promise<void> {
       if (!rows.length) continue;
       await tx.query(`insert into app.${sqlName(t)} (tenant_id, id, data) select d->>'tenantId', d->>'id', d from jsonb_array_elements($1::jsonb) d`, [JSON.stringify(rows)]);
     }
-    // The sign-ins come last: the trigger on auth.users ties each to its person by email.
+    // The sign-ins come last, each tied to its person by hand, as the admin script ties them.
     await tx.query(`insert into auth.users (id, email) select (d->>'id')::uuid, d->>'email' from jsonb_array_elements($1::jsonb) d`, [JSON.stringify(tables.users.map((u) => ({ id: authIdOf(u.id), email: u.email })))]);
+    await tx.query(`update app.users u set auth_id = (d->>'auth')::uuid from jsonb_array_elements($1::jsonb) d where u.id = d->>'id'`, [JSON.stringify(tables.users.map((u) => ({ id: u.id, auth: authIdOf(u.id) })))]);
   });
+}
+
+/** Make a sign-in for one person and tie it to them: what scripts/workspace.mjs does for someone added later. */
+export async function giveSignIn(db: PGlite, userId: ID, email: string): Promise<void> {
+  await db.query(`insert into auth.users (id, email) values ($1, $2)`, [authIdOf(userId), email]);
+  await db.query(`update app.users set auth_id = $1 where id = $2 and auth_id is null`, [authIdOf(userId), userId]);
 }
 
 interface PgError {
