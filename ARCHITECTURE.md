@@ -10,7 +10,8 @@ other areas wait for their tables. See "The database" below.
 npm run dev         # http://localhost:4400, the in-browser store
 npm run typecheck   # tsc, strict
 npm run test        # vitest (the database's rules run in an in-process Postgres)
-npm run build:live  # the database-backed build, with the project's own Supabase address
+npm run build:live  # the database-backed build (into dist-live), with the project's own Supabase address
+npm run preview:live  # serve that build at http://localhost:4403
 ```
 
 Use `node_modules/.bin/tsc` and `node_modules/.bin/vitest` directly in scripts; `npx` has hung on this machine.

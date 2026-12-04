@@ -10,7 +10,8 @@
     "typecheck": "tsc -p tsconfig.app.json --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "build:live": "scripts/with-env.sh env VITE_BACKEND=supabase vite build"
+    "build:live": "scripts/with-env.sh env VITE_BACKEND=supabase vite build --outDir dist-live",
+    "preview:live": "vite preview --outDir dist-live --port 4403 --strictPort --bypass-lock"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",
