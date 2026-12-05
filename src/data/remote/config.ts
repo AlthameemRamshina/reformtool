@@ -5,9 +5,10 @@
  * rows in Postgres (see sync.ts). Without it, and in every test, it runs on the in-browser
  * store with the "sign in as anyone" page.
  *
- * Only the Projects area and what it stands on is in the database so far (`SYNCED` in
- * types.ts). The other areas stay out of the navigation until their tables are there too:
- * a page that reads an empty table would look like an empty workspace.
+ * The Projects area, the clients with their retainers and deliverable plans, and what those
+ * stand on are in the database so far (`SYNCED` in types.ts). The other areas stay out of the
+ * navigation until their tables are there too: a page that reads an empty table would look
+ * like an empty workspace.
  */
 let remote: boolean = import.meta.env.VITE_BACKEND === 'supabase' && import.meta.env.MODE !== 'test';
 
@@ -21,12 +22,15 @@ export function setRemoteForTests(on: boolean): void {
 }
 
 /** The pages that work from the database today. Everything under one of these opens; nothing else does. */
-const LIVE = ['/projects', '/settings/workspace', '/settings/people', '/settings/roles', '/settings/boards', '/settings/audit'];
+const LIVE = ['/projects', '/clients', '/settings/workspace', '/settings/people', '/settings/roles', '/settings/boards', '/settings/audit'];
+/** Parts of a live area that are not in the database themselves: money, and the clients' own approval links. */
+const NOT_YET = ['/clients/invoices', '/clients/receipts', '/clients/approvals'];
 
 /** Is this page backed by what is in the database? Always true on the in-browser store. */
 export function isLive(pathname: string): boolean {
   if (!remote) return true;
   // The front door only sends a person on to their home.
   if (pathname === '/') return true;
+  if (NOT_YET.some((p) => pathname === p || pathname.startsWith(`${p}/`))) return false;
   return LIVE.some((p) => pathname === p || pathname.startsWith(`${p}/`));
 }

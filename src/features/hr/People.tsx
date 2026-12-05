@@ -300,7 +300,7 @@ export function InviteDialog({ onClose, onAdded }: { onClose: () => void; onAdde
       title="Add a person"
       description={
         isRemote()
-          ? 'They get a seat as invited. It becomes active the first time they sign in with this email. Their first password is set for them by whoever looks after the workspace’s accounts; nothing is emailed.'
+          ? 'They get a seat as invited. It becomes active the first time they sign in with this email. Nothing is emailed: an owner sets their first password from Settings → People (Manage, then Set password) and tells them.'
           : 'They get a seat as invited. It becomes active the first time they sign in with this email.'
       }
       size="lg"

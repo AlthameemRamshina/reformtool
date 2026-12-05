@@ -15,7 +15,7 @@ import { emptyTables, store } from '@/data/store';
 import { buildView, type View } from '@/data/view';
 import type { ID, Tables } from '@/domain/types';
 import { as, openDb, seedDb } from '@/test/pg';
-import { addTaskComment, createTask, deleteBoard, invitePerson, moveTask, setBoardPeople, setPersonAccess } from '@/data/actions';
+import { addTaskComment, createClient, createTask, deleteBoard, invitePerson, moveTask, savePlan, setBoardPeople, setPersonAccess, updateClient } from '@/data/actions';
 import { RepoError } from '@/domain/types';
 import { authIdOf, giveSignIn, stored } from '@/test/pg';
 import { refresh, settled, start, stop } from './sync';
@@ -168,6 +168,88 @@ describe('changes', () => {
     await refresh();
     expect(tables().tasks.some((t) => t.id === mine.id)).toBe(false);
     expect(tables().tasks.length).toBe(before - 1);
+  });
+});
+
+describe('a new client and what is promised to it', () => {
+  it('the owner adds a client with its work period and its deliverables, and the month’s tasks are on their boards for the people who do them', async () => {
+    await enter(OWNER);
+    const before = (await stored(db, 'tasks')).length;
+    const client = await createClient({ name: 'Harbour Lane Bakery', accountManagerId: OWNER, period: { startOn: '2026-12-01', endOn: '2027-11-30' } });
+    // The client, and a retainer for the dates given with no fee set, are both in the database.
+    expect((await stored(db, 'clients')).find((c) => c.id === client.id)).toMatchObject({ name: 'Harbour Lane Bakery', status: 'active', tenantId: REFORM });
+    const retainers = (await stored(db, 'retainers')).filter((r) => r.clientId === client.id);
+    expect(retainers).toHaveLength(1);
+    expect(retainers[0]).toMatchObject({ startOn: '2026-12-01', endOn: '2027-11-30', amount: 0, status: 'active', cycle: 'monthly' });
+
+    // Four posters due by the 20th, on the posters board, and two reels on the video board on the 28th.
+    const line = { key: '', description: '', ownerId: null, reviewerId: null, copyId: null, estimateMin: 60, platforms: [], icon: 'file' };
+    const saved = await savePlan(client.id, {
+      effectiveMonth: '2026-12',
+      repeats: true,
+      lines: [
+        { ...line, name: 'Posters', type: 'Poster', boardId: 'b_posters', count: 4, rhythm: { kind: 'by_day', day: 20 } },
+        { ...line, name: 'Reels', type: 'Reel', boardId: 'b_video', count: 2, rhythm: { kind: 'on_day', day: 28 } },
+      ],
+    });
+    expect(saved.created).toBe(6);
+    const plans = (await stored(db, 'planVersions')).filter((p) => p.clientId === client.id);
+    expect(plans).toHaveLength(1);
+    const made = (await stored(db, 'tasks')).filter((t) => t.clientId === client.id);
+    expect(made).toHaveLength(6);
+    expect((await stored(db, 'tasks')).length).toBe(before + 6);
+    // Each is on the board its line names, counted in December, due by the day its line says, and has its history.
+    const posters = made.filter((t) => t.boardId === 'b_posters');
+    const reels = made.filter((t) => t.boardId === 'b_video');
+    expect(posters).toHaveLength(4);
+    expect(reels).toHaveLength(2);
+    for (const t of made) expect(t).toMatchObject({ origin: 'plan', workMonth: '2026-12' });
+    for (const t of posters) expect(t.dueOn <= '2026-12-20' && t.dueOn >= '2026-12-01', t.dueOn).toBe(true);
+    for (const t of reels) expect(t.dueOn).toBe('2026-12-28');
+    const events = await stored(db, 'taskEvents');
+    for (const t of made) expect(events.some((e) => e.taskId === t.id && e.kind === 'created')).toBe(true);
+
+    // Anjali is on the posters board: the posters are hers to see, with the client's name. What else of
+    // this client she is handed is exactly what the app's own rules give her from the same rows.
+    stop();
+    await enter('u_anjali');
+    const everything = emptyTables();
+    for (const name of SYNCED) (everything as unknown as Record<string, unknown[]>)[name] = await stored(db, name);
+    const ofClient = (v: View) => v.tasks.filter((t) => t.clientId === client.id);
+    const hers = viewOf(tables(), 'u_anjali', REFORM);
+    expect(ofClient(hers).map((t) => t.boardId)).toEqual(Array(4).fill('b_posters'));
+    expect(hers.clients.some((c) => c.id === client.id)).toBe(true);
+    const byRule = viewOf(everything, 'u_anjali', REFORM);
+    expect(ofClient(hers).map((t) => t.id).sort()).toEqual(ofClient(byRule).map((t) => t.id).sort());
+    // The reels reach her only as a count for the client's month: a row with nothing in it to read.
+    for (const t of tables().tasks.filter((x) => x.clientId === client.id && x.boardId === 'b_video')) expect(t.title).toBe('');
+    // Somebody with no work for this client and no sight of it is handed none of it, not even the count.
+    const outsider = sample.members.find((m) => m.tenantId === REFORM && m.status === 'active' && viewOf(everything, m.userId, REFORM).ledger.every((t) => t.clientId !== client.id));
+    expect(outsider).toBeTruthy();
+    stop();
+    await enter(outsider!.userId);
+    expect(tables().tasks.some((t) => t.clientId === client.id)).toBe(false);
+    expect(tables().clients.some((c) => c.id === client.id)).toBe(false);
+    // Saving the same plan again makes nothing twice.
+    stop();
+    await enter(OWNER);
+    const again = await savePlan(client.id, { effectiveMonth: '2026-12', repeats: true, lines: tables().planVersions.find((p) => p.clientId === client.id)!.lines });
+    expect(again.created).toBe(0);
+    expect((await stored(db, 'tasks')).filter((t) => t.clientId === client.id)).toHaveLength(6);
+  });
+
+  it('somebody who may not add clients or set plans cannot, even straight to the database', async () => {
+    const link = await enter('u_anjali');
+    await expect(createClient({ name: 'Not hers to add', period: { startOn: '2026-12-01', endOn: '2027-11-30' } })).rejects.toThrow();
+    const row = { id: 'c_forged', tenantId: REFORM, name: 'Forged', status: 'active', since: '2026-12-01', accountManagerId: null, archivedAt: null };
+    await expect(link.push([{ t: 'clients', op: 'put', tenant: REFORM, id: row.id, data: row, rev: null }])).rejects.toMatchObject({ code: 'forbidden' });
+    expect((await stored(db, 'clients')).some((c) => c.id === 'c_forged' || c.name === 'Not hers to add')).toBe(false);
+    // A plan for a client she can see is not hers to write either.
+    const seen = tables().clients[0]!;
+    const plan = { id: 'pv_forged', tenantId: REFORM, clientId: seen.id, effectiveMonth: '2026-12', lines: [], repeats: true, note: '', createdAt: NOW, createdBy: 'u_anjali' };
+    await expect(link.push([{ t: 'planVersions', op: 'put', tenant: REFORM, id: plan.id, data: plan, rev: null }])).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(updateClient(seen.id, { name: 'Renamed by Anjali' })).rejects.toThrow();
+    expect((await stored(db, 'clients')).find((c) => c.id === seen.id)!.name).toBe(seen.name);
   });
 });
 

@@ -323,7 +323,7 @@ export function ClientsList() {
         </Card>
       )}
 
-      <ClientDialog open={creating} onOpenChange={setCreating} onSaved={(c) => navigate(`/clients/${c.id}`)} />
+      <ClientDialog open={creating} onOpenChange={setCreating} onSaved={(c) => navigate(`/clients/${c.id}?tab=plan`)} />
     </>
   );
 }

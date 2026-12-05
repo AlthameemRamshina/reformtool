@@ -11,6 +11,7 @@
 // It works with the project's own Supabase login from .env.local (through with-env.sh) and
 // talks to nothing else. No key or password is printed or written anywhere; a password is
 // typed at the prompt and goes straight to Supabase.
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -154,7 +155,7 @@ async function seed() {
     );
   }
   const made = await signInsForEveryone();
-  console.log(made ? `${made} sign-in${made === 1 ? '' : 's'} made. None has a password anyone knows yet: set one with "password <email>".` : 'Everyone already has a sign-in.');
+  console.log(made ? `${made} sign-in${made === 1 ? '' : 's'} made. None has a password anyone knows yet: the owner sets one in the app (Settings → People → Manage → Set password), or you set one here with "password <email>".` : 'Everyone already has a sign-in.');
 }
 
 // ---------------------------------------------------------------- people
@@ -297,7 +298,7 @@ async function check() {
     const [row] = await sql(`select coalesce(jsonb_agg(data order by seq), '[]'::jsonb) as rows from app.${name}`);
     everything[name] = row.rows;
   }
-  const seats = await sql(`select u.id, u.email, u.data->>'name' as name, m.tenant_id, r.data->>'name' as role from app.users u join app.members m on m.user_id = u.id and m.status = 'active' join app.roles r on r.tenant_id = m.tenant_id and r.id = m.role_id where u.auth_id is not null order by (r.data->>'position')::int, u.seq`);
+  const seats = await sql(`select u.id, u.email, u.data->>'name' as name, m.tenant_id, r.data->>'name' as role, coalesce(r.data->>'system', '') = 'owner' as owner from app.users u join app.members m on m.user_id = u.id and m.status = 'active' join app.roles r on r.tenant_id = m.tenant_id and r.id = m.role_id where u.auth_id is not null order by (r.data->>'position')::int, u.seq`);
   if (!seats.length) stop('Nobody has a sign-in yet. Run "seed" first.');
 
   console.log(`\nEach of the ${seats.length} people, signed in, against what the app's own rules would show them`);
@@ -352,6 +353,61 @@ async function check() {
     }
     const [left] = await sql(`select (select count(*)::int from app.task_comments where id like $1) as comments, (select count(*)::int from app.boards where id = 'b_check') as boards`, [`${id}%`]);
     say(left.comments === 0 && left.boards === 0, 'nothing from this check is left in the database');
+  }
+
+  // Sign-ins looked after from the app (Settings → People). No password is typed or set by this check.
+  const owner = seats.find((p) => p.owner);
+  const other = seats.find((p) => !p.owner && p.tenant_id === owner?.tenant_id);
+  if (owner) {
+    console.log('\nSign-ins, as the owner looks after them');
+    const session = await sessionFor(owner.email);
+    try {
+      const told = await rpc('sign_ins', { t: owner.tenant_id }, session.access_token);
+      const [{ n }] = await sql(`select count(*)::int as n from app.members where tenant_id = $1`, [owner.tenant_id]);
+      const list = Array.isArray(told.json) ? told.json : [];
+      say(told.ok && list.length === n, `${owner.name} is told who can sign in: ${list.filter((x) => x.password).length} of ${list.length} have had a password set${told.ok ? '' : ` (${told.status} ${told.json?.message ?? ''})`}`);
+    } finally {
+      await endSessions(session.access_token);
+    }
+    if (other) {
+      const theirs = await sessionFor(other.email);
+      try {
+        const refused = await rpc('sign_ins', { t: owner.tenant_id }, theirs.access_token);
+        say(!refused.ok, `${other.name} (${other.role}) is not (${refused.json?.message ?? refused.status})`);
+      } finally {
+        await endSessions(theirs.access_token);
+      }
+    }
+    const anon = await rpc('sign_ins', { t: owner.tenant_id });
+    say(!anon.ok, `somebody who has not signed in is not (${anon.status})`);
+
+    // A sign-in the database makes itself has to be one Supabase accepts. The two statements
+    // that make one are taken from the migration as written and run for a made-up address,
+    // with a password generated inside the database that nobody ever sees; then Supabase is
+    // asked to sign that account in, and the account is removed.
+    const migration = fs.readFileSync(path.join(APP, 'supabase/migrations/20261206000000_sign_ins_from_people.sql'), 'utf8');
+    const statements = [/insert into auth\.users \([\s\S]*?now_, now_\);/, /insert into auth\.identities \([\s\S]*?'email', now_, now_\);/].map((re) => re.exec(migration)?.[0]);
+    if (statements.every(Boolean)) {
+      const probe = `signin-check-${Date.now().toString(36)}@reformmedia.example`;
+      try {
+        await sql(`do $do$ declare account uuid := gen_random_uuid(); mail text := '${probe}'; new_password text := gen_random_uuid()::text || gen_random_uuid()::text; now_ timestamptz := now(); begin ${statements.join('\n')} end $do$;`);
+        const made = await sessionFor(probe).then(
+          (x) => ({ ok: true, token: x.access_token }),
+          (e) => ({ ok: false, why: e.message }),
+        );
+        say(made.ok, `a sign-in made by the database is one Supabase accepts${made.ok ? '' : ` (${made.why})`}`);
+        if (made.ok) {
+          const nobody = await rpc('pull', {}, made.token);
+          say(!nobody.ok, `and tied to nobody, it opens nothing (${nobody.json?.message ?? nobody.status})`);
+        }
+      } finally {
+        await sql(`delete from auth.users where email = $1`, [probe]);
+      }
+      const [gone] = await sql(`select count(*)::int as n from auth.users where email = $1`, [probe]);
+      say(gone.n === 0, 'the made-up sign-in is removed again');
+    } else {
+      say(false, 'the statements that make a sign-in were not found in the migration');
+    }
   }
 
   console.log(failed ? `\n${failed} check${failed === 1 ? '' : 's'} failed.` : '\nEverything checked out.');

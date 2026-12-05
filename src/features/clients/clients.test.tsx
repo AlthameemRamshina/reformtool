@@ -238,18 +238,22 @@ describe('adding and changing a client', () => {
     const made = tables().clients.find((c) => c.name === 'Test Orchard Foods')!;
     expect(made.tenantId).toBe(REFORM);
     expect(made.archivedAt).toBeNull();
-    await waitFor(() => expect(url()).toBe(`/clients/${made.id}`));
+    // The next thing to do is say what is delivered: the page opens on the plan.
+    await waitFor(() => expect(url()).toBe(`/clients/${made.id}?tab=plan`));
+    // The work period given in the dialog came with it: a year from the start of this month, with no fee set.
+    expect(made.status).toBe('active');
+    const retainers = tables().retainers.filter((r) => r.clientId === made.id);
+    expect(retainers).toHaveLength(1);
+    expect(retainers[0]).toMatchObject({ startOn: '2026-12-01', endOn: '2027-11-30', amount: 0, status: 'active', cycle: 'monthly' });
 
-    // A client with no retainer, no plan and no work: each tab says so in words.
+    // A client with no plan and no work yet: each tab says so in words.
     const tabs = await screen.findByRole('tablist');
     expect(screen.getByRole('heading', { name: 'Test Orchard Foods', level: 2 })).toBeInTheDocument();
-    await user.click(within(tabs).getByRole('tab', { name: /Deliverables/ }));
-    expect((await screen.findAllByText('No retainer covers December 2026')).length).toBeGreaterThan(0);
-    expect(screen.getByTestId('book-planned')).toHaveTextContent('0');
-    await user.click(within(tabs).getByRole('tab', { name: /Plan/ }));
     expect(await screen.findByText('No deliverables yet')).toBeInTheDocument();
+    await user.click(within(tabs).getByRole('tab', { name: /Deliverables/ }));
+    expect(await screen.findByTestId('book-planned')).toHaveTextContent('0');
     await user.click(within(tabs).getByRole('tab', { name: /Retainer/ }));
-    expect(await screen.findByText('No retainer yet')).toBeInTheDocument();
+    expect((await screen.findAllByText('Monthly retainer')).length).toBeGreaterThan(0);
     await user.click(within(tabs).getByRole('tab', { name: /Tasks/ }));
     expect(await screen.findByText('No tasks for Test Orchard Foods yet')).toBeInTheDocument();
     await user.click(within(tabs).getByRole('tab', { name: /Files/ }));

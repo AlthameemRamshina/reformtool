@@ -25,6 +25,7 @@ import { useQuery } from '@/shell/params';
 import { Banner, BoardChip, Button, Card, Combobox, confirm, Dialog, Drawer, EmptyState, Field, FilterChip, Icon, linkClass, PageHeader, Pagination, Pill, SearchInput, Segmented, Select, Table, TBody, Td, Th, THead, Toolbar, Tr, usePaged, Who } from '@/ui';
 import { Checks, confirmDiscard, Explain, sameJson, useDraft } from './common';
 import { customCount, levelWording, PermissionRow, roleChangeBlock, RoleSelect, summaryOf, type RowLock } from './Roles';
+import { SignInPill, SignInSection, useSignIns, type SignIns } from './SignIn';
 
 type Seat = Member['status'];
 
@@ -117,7 +118,7 @@ interface AccessDraft {
 
 const rank = scopeRank;
 
-function AccessDrawer({ member, onClose }: { member: Member; onClose: () => void }) {
+function AccessDrawer({ member, onClose, signIns }: { member: Member; onClose: () => void; signIns: SignIns }) {
   const v = useView();
   const run = useAct();
   const name = v.name(member.userId);
@@ -397,6 +398,9 @@ function AccessDrawer({ member, onClose }: { member: Member; onClose: () => void
           )}
         </section>
 
+        {/* ---- the way in: the owner's alone, and only where there are passwords */}
+        <SignInSection member={member} signIn={signIns.of(member.userId)} onChanged={signIns.reload} />
+
         {/* ---- the seat */}
         <section aria-label="Seat" className="flex flex-col gap-2">
           <div className="h-sec">Their seat</div>
@@ -452,6 +456,7 @@ export default function People() {
   const q = useQuery();
   const [adding, setAdding] = useState(false);
   const manage = v.can('people.manage');
+  const signIns = useSignIns();
 
   const rawStatus = q.get('status');
   const status: Seat = rawStatus === 'invited' ? 'invited' : rawStatus === 'left' ? 'deactivated' : 'active';
@@ -538,6 +543,7 @@ export default function People() {
                       <div className="flex min-w-0 items-center gap-2">
                         <Who name={name} tone={v.user(m.userId)?.tone} sub={m.title || undefined} />
                         {m.userId === v.me ? <Pill tone="ink">You</Pill> : null}
+                        <SignInPill signIn={signIns.of(m.userId)} left={m.status === 'deactivated'} />
                       </div>
                     </Td>
                     <Td wrap>
@@ -603,7 +609,7 @@ export default function People() {
           }}
         />
       ) : null}
-      {person ? <AccessDrawer key={person.userId} member={person} onClose={() => q.set({ person: null })} /> : null}
+      {person ? <AccessDrawer key={person.userId} member={person} onClose={() => q.set({ person: null })} signIns={signIns} /> : null}
     </>
   );
 }

@@ -3,10 +3,11 @@
  * The same form does both; `client` decides which.
  */
 import { useEffect, useMemo, useState } from 'react';
-import { useAct, useView } from '@/data';
+import { isLive, useAct, useView } from '@/data';
 import { createClient, updateClient, type ClientInput } from '@/data/actions';
 import { suggestGstMode } from '@/domain/billing';
 import type { Client, Currency, ID } from '@/domain/types';
+import { addDays, addMonths, monthStart } from '@/lib/dates';
 import { CURRENCIES } from '@/lib/money';
 import { sortBy } from '@/lib/util';
 import { Banner, Button, Combobox, DateInput, Dialog, Field, Input, SectionLabel, Select, Switch, Textarea, type ComboOption } from '@/ui';
@@ -29,7 +30,11 @@ interface Form {
   driveUrl: string;
   status: Client['status'];
   since: string;
+  /** Adding only: the dates the work runs between. */
+  startOn: string;
+  endOn: string;
 }
+
 
 export interface ClientDialogProps {
   open: boolean;
@@ -43,6 +48,7 @@ export function ClientDialog({ open, onOpenChange, client, onSaved }: ClientDial
   const v = useView();
   const run = useAct();
   const editing = client != null;
+  const money = isLive('/clients/invoices');
   // Handing a client to someone else is for people who can edit every client; a new client can be given to anyone.
   const canSetManager = !editing || v.scope('clients.edit') === 'all';
 
@@ -63,6 +69,9 @@ export function ClientDialog({ open, onOpenChange, client, onSaved }: ClientDial
     driveUrl: client?.driveUrl ?? '',
     status: client?.status ?? 'onboarding',
     since: client?.since ?? v.today,
+    // A year from the start of this month, so the month being set up is owed in full rather than a share of it.
+    startOn: monthStart(v.month),
+    endOn: addDays(monthStart(addMonths(v.month, 12)), -1),
   });
   const [f, setF] = useState<Form>(blank);
   const [tried, setTried] = useState(false);
@@ -109,6 +118,8 @@ export function ClientDialog({ open, onOpenChange, client, onSaved }: ClientDial
     stateCode: withGst && f.stateCode && !/^\d{2}$/.test(f.stateCode) ? 'A GST state code has two digits.' : '',
     gstin: withGst && f.gstin.trim() && f.gstin.trim().length !== 15 ? 'A GSTIN has 15 characters.' : '',
     driveUrl: f.driveUrl.trim() && !/^https?:\/\//i.test(f.driveUrl.trim()) ? 'Paste the full link, starting with https://' : '',
+    startOn: !editing && !f.startOn ? 'Choose the day the work starts.' : '',
+    endOn: !editing && !f.endOn ? 'Choose the day the work runs until.' : !editing && f.startOn && f.endOn < f.startOn ? 'This is before the day the work starts.' : '',
   };
   const invalid = Object.values(errors).some(Boolean);
   const err = (key: keyof typeof errors) => (tried && errors[key] ? errors[key] : undefined);
@@ -131,7 +142,7 @@ export function ClientDialog({ open, onOpenChange, client, onSaved }: ClientDial
       billingAddress: f.billingAddress,
       driveUrl: f.driveUrl.trim() || null,
       ...(canSetManager ? { accountManagerId: f.accountManagerId } : {}),
-      ...(editing ? { status: f.status, since: f.since || client.since } : {}),
+      ...(editing ? { status: f.status, since: f.since || client.since } : { period: { startOn: f.startOn, endOn: f.endOn } }),
     };
     const saved = await run(() => (editing ? updateClient(client.id, input) : createClient(input)), editing ? 'Client saved' : 'Client added');
     if (saved) {
@@ -146,7 +157,7 @@ export function ClientDialog({ open, onOpenChange, client, onSaved }: ClientDial
       onOpenChange={onOpenChange}
       size="lg"
       title={editing ? `Edit ${client.name}` : 'New client'}
-      description={editing ? 'Changes are saved to the client’s record. What they pay is on the Retainer tab.' : 'The retainer and the monthly plan are set on the client’s page once it exists.'}
+      description={editing ? 'Changes are saved to the client’s record. What they pay is on the Retainer tab.' : 'Next you set what is delivered each month. Those deliverables become tasks on their boards and show on the calendar by their due dates.'}
       onSubmit={submit}
       footer={
         <>
@@ -166,9 +177,11 @@ export function ClientDialog({ open, onOpenChange, client, onSaved }: ClientDial
             <Field label="Client name" required error={err('name')}>
               <Input value={f.name} onChange={(e) => set('name', e.target.value)} autoFocus maxLength={80} />
             </Field>
-            <Field label="Industry">
-              <Select value={f.industryId} onChange={(x) => set('industryId', x)} options={[{ value: '', label: 'Not set' }, ...industries.map((i) => ({ value: i.id, label: i.name }))]} />
-            </Field>
+            {industries.length ? (
+              <Field label="Industry">
+                <Select value={f.industryId} onChange={(x) => set('industryId', x)} options={[{ value: '', label: 'Not set' }, ...industries.map((i) => ({ value: i.id, label: i.name }))]} />
+              </Field>
+            ) : null}
             <Field label="City">
               <Input value={f.city} onChange={(e) => set('city', e.target.value)} />
             </Field>
@@ -200,7 +213,23 @@ export function ClientDialog({ open, onOpenChange, client, onSaved }: ClientDial
           </div>
         </section>
 
-        <section className="flex flex-col gap-3">
+        {editing ? null : (
+          <section className="flex flex-col gap-3">
+            <SectionLabel>When the work runs</SectionLabel>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Work starts" required error={err('startOn')}>
+                <DateInput value={f.startOn} onChange={(d) => set('startOn', d)} />
+              </Field>
+              <Field label="Runs until" required hint="It can be renewed, paused or ended later." error={err('endOn')}>
+                <DateInput value={f.endOn} onChange={(d) => set('endOn', d)} min={f.startOn || undefined} />
+              </Field>
+            </div>
+            <p className="text-sm text-ink2">Deliverables are owed for the months inside these dates; a month that is only partly inside owes its share. No fee is set here: that is on the client’s Retainer tab.</p>
+          </section>
+        )}
+
+        {/* How a client is billed belongs with invoices, which are not switched on everywhere. */}
+        <section className={money ? 'flex flex-col gap-3' : 'hidden'}>
           <SectionLabel>Billing</SectionLabel>
           <div className="grid grid-cols-2 gap-3">
             <Field label="Billed in" hint="Invoices and the retainer are in this currency.">

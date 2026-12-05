@@ -439,17 +439,21 @@ platform gives no access to a tenant's work.
 
 ## The database
 
-Where it stands (5 December 2026): the Projects area runs on Reform's Supabase project
-(Mumbai; its ref and address are in `.env.local`). The schema is applied, Reform Media is in
-it as the one tenant (owner Ramshina Mahmood, 19 people, 9 clients and their plans, the
-month's tasks, 13 favourite views), and each person has a sign-in. The other areas (leads,
-clients' pages, money, HR, dashboards) are not in the database yet; in the database-backed
-build they are left out of the navigation and a link to one says "not switched on yet".
+Where it stands (5 December 2026): the Projects area, and the clients with their retainers
+and deliverable plans, run on Reform's Supabase project (Mumbai; its ref and address are in
+`.env.local`). The schema is applied, Reform Media is in it as the one tenant (owner Ramshina
+Mahmood, 19 people, 9 clients and their plans, the month's tasks, 13 favourite views), and
+each person has a sign-in. The other areas (leads, invoices and receipts, the clients' own
+approval links, a client's notes, HR, dashboards) are not in the database yet; in the
+database-backed build they are left out of the navigation and a link to one says "not
+switched on yet".
 
 **Two builds, one codebase.** `isRemote()` (`data/remote/config.ts`) is true only in a build
 made with `VITE_BACKEND=supabase` (`npm run build:live`). `isLive(path)` says whether a page
-works from the database: `/projects/**`, and Settings' workspace, people, roles, boards and
-audit pages. `visibleNav`, `canOpen`, the settings list and the search all ask it. The demo
+works from the database: `/projects/**`, `/clients/**` except its invoices, receipts and
+approvals, and Settings' workspace, people, roles, boards and audit pages. A page that is
+live can still hold a part that is not (a client's Notes and Billing tabs, the billing
+fields of the client form): those ask `isLive('/clients/invoices')` and stay away. `visibleNav`, `canOpen`, the settings list and the search all ask it. The demo
 tools, "view as", the moved clock, the check-in button and the public links' pages belong to
 the in-browser build only. Tests always run the in-browser build unless they call
 `setRemoteForTests(true)`.
@@ -481,8 +485,9 @@ commit is sent on.
   the caller's id and every row they may see (or what changed since, and what is gone).
   `push(changes)` saves a set of rows, all or none. Both decide from `auth.uid()` alone: the
   person is whoever the sign-in belongs to (`app.users.auth_id`, written only by
-  `scripts/workspace.mjs`: Supabase will make an account for any email anyone asks for, and
-  such an account is nobody until it is tied to a person by hand), their permissions are their
+  `scripts/workspace.mjs` and by `set_sign_in` below: Supabase will make an account for any
+  email anyone asks for, and such an account is nobody until it is tied to a person on
+  purpose), their permissions are their
   role with their own laid over it (`app.ctx`), and nothing the browser says about who it is
   counts. The read rules are the SQL twins of `view.ts` and `domain/access.ts`
   (`app.see_task`, `app.see_client`, `app.mask_member`, …; the list per table is
@@ -508,6 +513,17 @@ commit is sent on.
 - `data/remote/supabase.ts` is the only file that imports the Supabase library, loaded by
   the database-backed build alone. Sign-in is email and password (`shell/SignInLive.tsx`);
   nobody signs up, and a person changes their own password from the menu under their name.
+- **Sign-ins are looked after by the owner, in the app** (migration
+  `20261206000000_sign_ins_from_people.sql`, `features/settings/SignIn.tsx`). Two more
+  functions, for an owner only: `sign_ins(t)` says who in the workspace has a sign-in and who
+  has had a password set (never the password), and `set_sign_in(t, person, password)` sets a
+  person's password, making their sign-in first if they have none, written the way
+  Supabase's admin tool writes one. It is owner-only because setting someone's password is
+  signing in as them; it refuses a person who also sits in another workspace, someone who has
+  left, and an address somebody else signs in with, and it signs the person out everywhere
+  when their password is replaced. The password goes from the dialog to that function and is
+  kept nowhere else; `notePasswordSet` writes only that it happened. Nobody but a person
+  types a password: not a script by itself, not an assistant.
 
 **Tenancy.** Every table but `tenants` and `users` is keyed by `(tenant_id, id)`, and both
 functions work out the caller's seat per tenant. A person in two workspaces is handed both
@@ -528,20 +544,26 @@ scripts/with-env.sh node scripts/workspace.mjs check       # the rules, tested o
 ```
 
 `seed` does nothing to a database that already holds a workspace, and makes a sign-in for
-anyone who lacks one (so it is also what to run after adding a person in Settings, or use
-`password`, which makes the sign-in if it is missing). Sign-ins are made with no password.
+anyone who lacks one. Sign-ins are made with no password: the owner sets each person's from
+Settings → People (Manage, then Set password), which also makes the sign-in of someone added
+since; `password` here does the same from a terminal.
 The emails are the placeholders `<name>@reformmedia.example` until the real ones are known;
 `email` swaps one in. `check` signs in as every person (through the project's admin key, with
 no password), compares what the database hands each of them with what the app's own rules
 would show (`compare` in `data/remote/starting.ts`), tries the writes that must be refused,
-saves one comment and removes it. It leaves nothing behind.
+saves one comment and removes it, and checks the sign-in functions without setting anyone's
+password: who is told and who is refused, and that a sign-in made by the database's own
+statements (run for a made-up address, with a password generated inside the database) is one
+Supabase accepts. It leaves nothing behind.
 
 **Testing.** `src/test/pg.ts` opens a real Postgres in process (PGlite) with the migrations
 applied and the two things Supabase provides stood in for (the roles and `auth.uid()`).
 `as(db, userId)` is a transport that runs each call as that person, exactly as a request
 through the API does. `data/remote/sync.test.ts` proves that every sample person in both
 tenants is handed exactly the View the in-browser store builds for them, and that the walls
-hold; `live.test.ts` covers arriving, sign-in, sign-out, the monthly run and the navigation;
+hold, and walks a new client from its work period and deliverables to the month's tasks on
+their boards; `signins.test.ts` covers the owner's sign-in functions with real password
+hashing; `live.test.ts` covers arriving, sign-in, sign-out, the monthly run and the navigation;
 `starting.test.ts` loads Reform's real rows the way `seed` does; `supabase.test.ts` runs the
 real Supabase library against a stood-in network; `shell/signin-live.test.tsx` walks the
 database-backed app's front door on screen (the sign-in form, what a person lands on, signing
@@ -554,12 +576,13 @@ fails until it is.
 - The pages a client or a candidate opens from a link (`/a/:token`, `/q/:token`,
   `/apply/...`): they need functions that take the token and return only what the page shows.
   The task drawer says so instead of offering the client's link.
-- Inviting by email. A person added in Settings exists at once, but their sign-in and first
-  password are made with `scripts/workspace.mjs`. Adding someone who already has a seat in
+- Inviting by email. A person added in Settings exists at once, and the owner sets their
+  first password there and tells them; nothing is emailed. Adding someone who already has a seat in
   another tenant by the same email is refused (the browser cannot see the other tenant's
   people); that needs a server-side "find or create".
-- Every area but Projects, and with them the other system jobs (retainer invoices, renewal
-  and lead reminders). `clock.ts` is still the browser's clock for the times written on rows.
+- Every area but Projects and Clients, and with them the other system jobs (retainer
+  invoices, renewal and lead reminders). Of Clients: invoices, receipts, the approvals page
+  and a client's notes. `clock.ts` is still the browser's clock for the times written on rows.
 - Live updates are by asking every 20 seconds, not pushed.
 
 ## Starting data

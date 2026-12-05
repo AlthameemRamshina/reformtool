@@ -9,7 +9,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { RepoError } from '@/domain/types';
 import type { Backend } from './live';
 import { OfflineError, SignedOutError } from './sync';
-import type { Change, PullResult, PushResult } from './types';
+import type { Change, PullResult, PushResult, SignIn } from './types';
 
 let client: SupabaseClient | null = null;
 
@@ -43,7 +43,7 @@ function fromDatabase(e: Refusal, status: number): Error {
   return new Error('The workspace could not do that just now. Try again in a moment.');
 }
 
-async function call<T>(fn: 'pull' | 'push', args: Record<string, unknown>): Promise<T> {
+async function call<T>(fn: 'pull' | 'push' | 'sign_ins' | 'set_sign_in', args: Record<string, unknown>): Promise<T> {
   let res: { data: unknown; error: Refusal | null; status: number };
   try {
     res = await supabase().rpc(fn, args);
@@ -70,6 +70,8 @@ export function supabaseBackend(): Backend {
   return {
     pull: (since) => call<PullResult>('pull', { since }),
     push: (changes: Change[]) => call<PushResult>('push', { changes }),
+    signIns: (tenant) => call<SignIn[]>('sign_ins', { t: tenant }),
+    setSignIn: (tenant, person, password) => call<{ created: boolean; email: string }>('set_sign_in', { t: tenant, person, new_password: password }),
     async signedIn() {
       const { data } = await supabase().auth.getSession();
       mine = data.session?.user.id ?? null;

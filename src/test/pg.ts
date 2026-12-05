@@ -11,15 +11,31 @@
  * through the API does, so what a test sees is what the database would let that person see.
  */
 import { PGlite } from '@electric-sql/pglite';
+import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto';
 import { RepoError, type ID, type TableName, type Tables } from '@/domain/types';
-import { SYNCED, sqlName, type Change, type PullResult, type PushResult, type Transport } from '@/data/remote/types';
+import { SYNCED, sqlName, type Change, type PullResult, type PushResult, type SignIn, type Transport } from '@/data/remote/types';
 
 const SHIM = `
   create role anon nologin;
   create role authenticated nologin;
   create role service_role nologin;
   create schema auth;
-  create table auth.users (id uuid primary key, email text);
+  -- The columns of Supabase's own tables that the migrations read or write, with its types and defaults.
+  create table auth.users (
+    id uuid primary key, instance_id uuid, aud varchar, role varchar, email varchar unique,
+    encrypted_password varchar, email_confirmed_at timestamptz,
+    confirmation_token varchar, recovery_token varchar, email_change_token_new varchar, email_change varchar,
+    raw_app_meta_data jsonb, raw_user_meta_data jsonb, created_at timestamptz, updated_at timestamptz,
+    is_sso_user boolean not null default false, is_anonymous boolean not null default false);
+  create table auth.identities (
+    id uuid primary key default gen_random_uuid(), provider_id text not null,
+    user_id uuid not null references auth.users (id) on delete cascade,
+    identity_data jsonb not null, provider text not null, created_at timestamptz, updated_at timestamptz,
+    unique (provider_id, provider));
+  create table auth.sessions (id uuid primary key default gen_random_uuid(), user_id uuid not null references auth.users (id) on delete cascade);
+  -- Supabase keeps the hashing functions in a schema of their own.
+  create schema extensions;
+  create extension pgcrypto with schema extensions;
   create function auth.uid() returns uuid language sql stable as $$
     select nullif(nullif(current_setting('request.jwt.claims', true), '')::jsonb->>'sub', '')::uuid
   $$;
@@ -32,7 +48,7 @@ const SHIM = `
 const MIGRATIONS = import.meta.glob<string>('../../supabase/migrations/*.sql', { query: '?raw', import: 'default', eager: true });
 
 export async function openDb(): Promise<PGlite> {
-  const db = new PGlite();
+  const db = new PGlite({ extensions: { pgcrypto } });
   await db.exec(SHIM);
   for (const file of Object.keys(MIGRATIONS).sort()) await db.exec(MIGRATIONS[file]!);
   return db;
@@ -102,12 +118,18 @@ async function call<T>(db: PGlite, authId: string | null, sql: string, params: u
   }
 }
 
-/** The two calls, made as one person. `null` is somebody who has not signed in. */
+/** The calls the app makes, made as one person. `null` is somebody who has not signed in. */
 export function as(db: PGlite, userId: ID | null): Transport {
-  const authId = userId ? authIdOf(userId) : null;
+  return through(db, userId ? authIdOf(userId) : null);
+}
+
+/** The same calls made under a sign-in's own id: for a sign-in the database made itself. */
+export function through(db: PGlite, authId: string | null): Transport {
   return {
     pull: (since: string | null) => call<PullResult>(db, authId, `select public.pull($1::timestamptz) as out`, [since]),
     push: (changes: Change[]) => call<PushResult>(db, authId, `select public.push($1::jsonb) as out`, [JSON.stringify(changes)]),
+    signIns: (tenant: ID) => call<SignIn[]>(db, authId, `select public.sign_ins($1) as out`, [tenant]),
+    setSignIn: (tenant: ID, person: ID, password: string) => call<{ created: boolean; email: string }>(db, authId, `select public.set_sign_in($1, $2, $3) as out`, [tenant, person, password]),
   };
 }
 

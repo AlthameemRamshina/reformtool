@@ -356,7 +356,7 @@ export function Deliverables({ client, month }: { client: Client; month: MonthKe
                   </Th>
                   <Th width="24%">{m.phase === 'past' ? `How ${name} ended` : m.phase === 'future' ? `${name}` : `${name} so far`}</Th>
                   <Th width="16%">Owner</Th>
-                  <Th width="14%">Rhythm</Th>
+                  <Th width="14%">Due</Th>
                 </tr>
               </THead>
               <TBody>

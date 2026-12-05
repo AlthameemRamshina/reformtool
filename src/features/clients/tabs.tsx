@@ -5,7 +5,7 @@
 import { useMemo, useState } from 'react';
 import { ArrowUpRight, ExternalLink, FolderOpen, Link2, Pencil, Pin, PinOff, Plus, Trash2 } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
-import { useAct, useNow, useView } from '@/data';
+import { isLive, useAct, useNow, useView } from '@/data';
 import { addClientNote, addFileLink, deleteClientNote, removeFileLink, updateClient, updateClientNote } from '@/data/actions';
 import { currentRetainer, invoiceInfo, taskInfo } from '@/data/select';
 import { canEditClient, canEditInvoice } from '@/domain/access';
@@ -64,7 +64,7 @@ export function Overview({ client }: { client: Client }) {
   const gst = suggestGstMode(v.tenant, { country: client.country, stateCode: client.stateCode }, client.billsWithGst);
   const r = info?.retainer;
   const pause = r?.pauses.find((p) => p.from <= v.today && (p.to == null || p.to >= v.today));
-  const billing = money || v.can('invoices.view');
+  const billing = (money || v.can('invoices.view')) && isLive('/clients/invoices');
 
   return (
     <div className="grid grid-cols-[minmax(0,1fr)_340px] items-start gap-4">
@@ -104,7 +104,7 @@ export function Overview({ client }: { client: Client }) {
             title="Waiting on the client"
             sub={waiting.length ? `${plural(waiting.length, 'piece')} of work ${waiting.length === 1 ? 'is' : 'are'} with ${client.contactName || 'the client'} · the oldest for ${plural(waiting[0].days, 'day')}` : 'Nothing is with the client right now.'}
             action={
-              waiting.length ? (
+              waiting.length && isLive('/clients/approvals') ? (
                 <Link to={`/clients/approvals?client=${client.id}`} className={linkClass({})}>
                   Approvals
                 </Link>

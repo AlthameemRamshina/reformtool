@@ -6,5 +6,6 @@ export { now, todayIn, travelTo, isTravelling, clockOffset } from './clock';
 export { boot, resetDemo } from './boot';
 export { store } from './store';
 export { isLive, isRemote } from './remote/config';
-export { signInLive, setPasswordLive } from './remote/live';
+export { signInLive, setPasswordLive, setSignInLive, signInsLive } from './remote/live';
+export type { SignIn } from './remote/types';
 export { subscribeSync, syncStatus, type SyncStatus } from './remote/sync';

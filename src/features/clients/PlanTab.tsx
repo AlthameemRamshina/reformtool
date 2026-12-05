@@ -79,7 +79,7 @@ export function PlanTab({ client }: { client: Client }) {
                 <Th width={96} align="right">
                   Per month
                 </Th>
-                <Th width="18%">Rhythm</Th>
+                <Th width="18%">Due</Th>
                 <Th width={96} align="right">
                   Time for one
                 </Th>
@@ -387,13 +387,13 @@ function PlanEditor({ client, versions }: { client: Client; versions: PlanVersio
                         <IconButton icon={Plus} label={`One more ${label}`} size="xs" variant="soft" tooltip={false} disabled={l.count >= 300} onClick={() => patch(l.uid, { count: Math.min(300, l.count + 1) })} />
                       </span>
                     </Field>
-                    <Field label="Rhythm" hint={rhythmLabel(l)}>
+                    <Field label="Due" hint={rhythmLabel(l)}>
                       <span className="flex items-center gap-1.5">
                         <Select
                           value={l.rhythm.kind}
                           onChange={(kind) => patch(l.uid, { rhythm: kind === 'by_day' || kind === 'on_day' ? { kind, day: 'day' in l.rhythm ? l.rhythm.day : kind === 'by_day' ? 20 : 28 } : { kind } })}
                           options={RHYTHMS}
-                          aria-label={`Rhythm of ${label}`}
+                          aria-label={`When ${label} is due`}
                           className="min-w-0 flex-1"
                         />
                         {l.rhythm.kind === 'by_day' || l.rhythm.kind === 'on_day' ? (

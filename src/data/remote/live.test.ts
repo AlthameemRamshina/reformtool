@@ -45,6 +45,8 @@ function backend(who: ID | null = null, known: Record<string, ID> = {}): Backend
     who,
     pull: (since) => (b.who ? as(db, b.who).pull(since) : Promise.reject(new SignedOutError())),
     push: (changes) => (b.who ? as(db, b.who).push(changes) : Promise.reject(new SignedOutError())),
+    signIns: (tenant) => (b.who ? as(db, b.who).signIns(tenant) : Promise.reject(new SignedOutError())),
+    setSignIn: (tenant, person, password) => (b.who ? as(db, b.who).setSignIn(tenant, person, password) : Promise.reject(new SignedOutError())),
     signedIn: async () => b.who != null,
     async signIn(email, password) {
       const user = sample.users.find((u) => u.email === email.trim().toLowerCase());
@@ -185,15 +187,17 @@ describe('what the database-backed build shows', () => {
     expect(visibleNav(v).map((x) => x.key)).toEqual(['dashboard', 'leads', 'projects', 'clients', 'hr', 'settings']);
     setRemoteForTests(true);
     const nav = visibleNav(v);
-    expect(nav.map((x) => x.key)).toEqual(['projects', 'settings']);
+    expect(nav.map((x) => x.key)).toEqual(['projects', 'clients', 'settings']);
+    // Of the clients' pages: the list and the plans. Approvals, invoices and receipts wait for their tables.
+    expect(nav.find((x) => x.key === 'clients')!.items.map((i) => i.to)).toEqual(['/clients', '/clients/plans']);
     expect(nav.find((x) => x.key === 'settings')!.items.map((i) => i.to)).toEqual(['/settings/workspace', '/settings/people', '/settings/roles', '/settings/boards', '/settings/audit']);
     // No dashboard to land on yet, and nothing in the founder's own hands: the boards are home.
     expect(homeFor(v)).toBe(v.tasks.some((t) => !t.completedAt && !t.cancelledAt && responsibleId(t, v.kindOf(t.stageId)) === v.me) ? '/projects/my-work' : '/projects');
-    for (const path of ['/leads', '/clients', '/clients/c_1', '/hr/people', '/dashboard', '/settings/catalogue', '/settings/hr']) {
+    for (const path of ['/leads', '/clients/invoices', '/clients/invoices/new', '/clients/receipts', '/clients/approvals', '/hr/people', '/dashboard', '/settings/catalogue', '/settings/hr']) {
       expect(isLive(path), path).toBe(false);
       expect(canOpen(v, path), path).toBe(false);
     }
-    for (const path of ['/', '/projects', '/projects/board/posters', '/projects/calendar', '/settings/boards']) expect(canOpen(v, path), path).toBe(true);
+    for (const path of ['/', '/projects', '/projects/board/posters', '/projects/calendar', '/clients', '/clients/c_01', '/clients/plans', '/settings/boards']) expect(canOpen(v, path), path).toBe(true);
   });
 
   it('still keeps a person out of a live page their role does not open', async () => {
@@ -204,6 +208,8 @@ describe('what the database-backed build shows', () => {
     expect(canOpen(v, '/projects/my-work')).toBe(true);
     // A designer's home is their own work.
     expect(homeFor(v)).toBe('/projects/my-work');
-    expect(visibleNav(v).map((x) => x.key)).toEqual(['projects']);
+    // Her role sees the clients she works for, so their pages are hers to open; adding one is not.
+    expect(visibleNav(v).map((x) => x.key)).toEqual(v.can('clients.view') ? ['projects', 'clients'] : ['projects']);
+    expect(v.can('clients.create')).toBe(false);
   });
 });

@@ -7,7 +7,7 @@
 import { useState, type ReactNode } from 'react';
 import { Archive, ArchiveRestore, Ellipsis, Lock, Pencil } from 'lucide-react';
 import { Link, useParams } from 'react-router-dom';
-import { useAct, useView } from '@/data';
+import { isLive, useAct, useView } from '@/data';
 import { archiveClient } from '@/data/actions';
 import { currentRetainer } from '@/data/select';
 import { canEditClient, canEditPlan } from '@/domain/access';
@@ -74,7 +74,9 @@ function ClientView({ client }: { client: Client }) {
   const monthParam = q.get('month');
   const month = isMonthKey(monthParam) ? monthParam : v.month;
   const money = v.can('clients.money');
-  const seesInvoices = v.can('invoices.view');
+  // Invoices and a client's notes are not in the database-backed build yet: their tabs wait with them.
+  const elsewhere = isLive('/clients/invoices');
+  const seesInvoices = v.can('invoices.view') && elsewhere;
   const mayEdit = canEditClient(v.access, client);
   const mayArchive = mayEdit && v.scope('clients.edit') === 'all';
   const mayPlan = canEditPlan(v.access, client) && !client.archivedAt;
@@ -100,7 +102,7 @@ function ClientView({ client }: { client: Client }) {
     { value: 'plan', label: 'Plan' },
     { value: 'tasks', label: 'Tasks', count: openTasks },
     { value: 'files', label: 'Files', count: files },
-    { value: 'notes', label: 'Notes', count: notes },
+    ...(elsewhere ? [{ value: 'notes' as const, label: 'Notes', count: notes }] : []),
     { value: 'retainer', label: 'Retainer' },
     ...(seesInvoices ? [{ value: 'billing' as const, label: 'Billing' }] : []),
   ];
@@ -196,7 +198,7 @@ function ClientView({ client }: { client: Client }) {
       {tab === 'plan' ? <PlanTab client={client} /> : null}
       {tab === 'tasks' ? <TasksTab client={client} /> : null}
       {tab === 'files' ? <FilesTab client={client} /> : null}
-      {tab === 'notes' ? <NotesTab client={client} /> : null}
+      {tab === 'notes' && elsewhere ? <NotesTab client={client} /> : null}
       {tab === 'retainer' ? <RetainerTab client={client} /> : null}
       {tab === 'billing' ? seesInvoices ? <BillingTab client={client} /> : <NoAccess what="this client’s invoices" /> : null}
 

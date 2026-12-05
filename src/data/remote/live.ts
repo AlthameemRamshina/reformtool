@@ -14,7 +14,7 @@ import { runMonthFor } from '../jobs';
 import { clearSignOut, currentSession, getAuth, membershipsOf, onSignOut, setAuth } from '../session';
 import { emptyTables, receive, store, takeSaving } from '../store';
 import { SignedOutError, start, stop } from './sync';
-import type { Transport } from './types';
+import type { SignIn, Transport } from './types';
 
 export interface Backend extends Transport {
   /** Is somebody signed in on this browser? */
@@ -127,6 +127,25 @@ export async function setPasswordLive(next: string): Promise<void> {
   if (!backend) throw new Error('The workspace is not connected.');
   if (next.length < 10) throw new RepoError('validation', 'Use at least 10 characters.');
   await backend.setPassword(next);
+}
+
+/** Owner only: who in this workspace has a sign-in, and who has had a password set. Never the passwords. */
+export async function signInsLive(): Promise<SignIn[]> {
+  const tenant = currentSession()?.tenant.id;
+  if (!backend || !tenant) throw new Error('The workspace is not connected.');
+  return backend.signIns(tenant);
+}
+
+/**
+ * Owner only: set a person's password, making their sign-in first if they have none. The
+ * password goes to the database and nowhere else: it is not kept, logged or shown again.
+ */
+export async function setSignInLive(person: string, password: string): Promise<{ created: boolean; email: string }> {
+  const tenant = currentSession()?.tenant.id;
+  if (!backend || !tenant) throw new Error('The workspace is not connected.');
+  if (password.length < 10) throw new RepoError('validation', 'Use at least 10 characters.');
+  if (password.length > 72) throw new RepoError('validation', 'Use 72 characters at most.');
+  return backend.setSignIn(tenant, person, password);
 }
 
 /**

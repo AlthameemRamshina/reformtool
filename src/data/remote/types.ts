@@ -79,7 +79,20 @@ export interface PushResult {
   revs: Array<{ t: SyncedTable; id: ID; rev: number }>;
 }
 
+/** One person's way in, as the workspace's owner is shown it. Never the password itself. */
+export interface SignIn {
+  userId: ID;
+  /** There is a sign-in for them. */
+  account: boolean;
+  /** A password has been set for it, by the owner or by the admin script. */
+  password: boolean;
+}
+
 export interface Transport {
   pull(since: string | null): Promise<PullResult>;
   push(changes: Change[]): Promise<PushResult>;
+  /** Owner only: who in a workspace has a sign-in, and who has had a password set. */
+  signIns(tenant: ID): Promise<SignIn[]>;
+  /** Owner only: set a person's password, making their sign-in first if they have none. */
+  setSignIn(tenant: ID, person: ID, password: string): Promise<{ created: boolean; email: string }>;
 }

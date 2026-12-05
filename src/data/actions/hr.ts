@@ -506,6 +506,18 @@ export const reactivatePerson = (userId: ID) =>
     return row;
   });
 
+/**
+ * Put it on record that an owner set someone's password. The password itself is set by the
+ * database (see remote/live.ts) and is never part of any row: this is only the note that it
+ * happened, and whether the sign-in was made at the same time.
+ */
+export const notePasswordSet = (userId: ID, created: boolean) =>
+  act((c: UserCtx) => {
+    const seat = c.memberOf(userId);
+    if (!seat) c.invalid('That person is not in this workspace.');
+    c.audit('people', seat.id, 'password_set', userId === c.me ? 'Set their own password' : `${created ? 'Made a sign-in for' : 'Set a new password for'} ${c.name(userId)}`);
+  });
+
 export const addPersonDocument = (userId: ID, input: { name: string; kind: string; url: string }) =>
   act((c: UserCtx) => {
     const before = c.memberOf(userId);

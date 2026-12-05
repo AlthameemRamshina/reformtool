@@ -20,6 +20,8 @@ import { closeApp, installDom, NOW, openApp, SEED, TODAY } from '@/test/app';
 const PASSWORD = 'only-for-this-test';
 let sample: Tables;
 let pushed = 0;
+/** The passwords the stand-in was handed, by person. */
+const given = new Map<ID, string>();
 
 /** Hands the whole sample workspace to whoever signs in with the one password it knows. */
 function standIn(): Backend & { who: ID | null } {
@@ -37,6 +39,12 @@ function standIn(): Backend & { who: ID | null } {
     push: async (changes) => {
       pushed += changes.length;
       return { at: NOW, revs: changes.filter((c) => c.op === 'put').map((c) => ({ t: c.t, id: c.id, rev: (c.rev ?? 0) + 1 })) };
+    },
+    // Everybody has a sign-in and nobody a password, until the owner sets one.
+    signIns: async () => sample.members.filter((m) => m.tenantId === SEED.reformTenantId).map((m) => ({ userId: m.userId, account: true, password: given.has(m.userId) })),
+    setSignIn: async (_tenant, person, password) => {
+      given.set(person, password);
+      return { created: false, email: sample.users.find((u) => u.id === person)!.email };
     },
     signedIn: async () => b.who != null,
     async signIn(email, password) {
@@ -63,6 +71,7 @@ beforeAll(() => {
 beforeEach(() => {
   localStorage.clear();
   pushed = 0;
+  given.clear();
   backend = standIn();
   setRemoteForTests(true);
   setBackendForTests(backend);
@@ -119,7 +128,8 @@ describe('the front door of the database-backed app', () => {
     const side = within(nav as HTMLElement);
     expect(await side.findByText('Projects')).toBeInTheDocument();
     expect(side.queryByText('Leads')).not.toBeInTheDocument();
-    expect(side.queryByText('Clients')).not.toBeInTheDocument();
+    expect(await side.findByText('Clients')).toBeInTheDocument();
+    expect(side.queryByText('Invoices')).not.toBeInTheDocument();
     expect(side.queryByText('HR')).not.toBeInTheDocument();
     expect(side.queryByText('Dashboard')).not.toBeInTheDocument();
 
@@ -140,4 +150,44 @@ describe('the front door of the database-backed app', () => {
     expect(await screen.findByText('This part of the workspace is not switched on yet')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'New lead' })).not.toBeInTheDocument();
   });
+
+  it('the owner sets a person’s password from Settings, and is told who can sign in', async () => {
+    backend.who = SEED.ownerUserId;
+    const person = sample.members.find((m) => m.tenantId === SEED.reformTenantId && m.status === 'active' && m.userId !== SEED.ownerUserId)!;
+    const user_ = sample.users.find((u) => u.id === person.userId)!;
+    const first = user_.name.split(' ')[0]!;
+    const { user } = await openApp(`/settings/people?person=${person.userId}`);
+    const drawer = await screen.findByRole('dialog', { name: new RegExp(user_.name) }, { timeout: 8000 });
+    const section = await within(drawer).findByRole('region', { name: 'Sign-in' });
+    expect(section).toHaveTextContent(user_.email);
+    expect(await within(section).findByText('No password yet')).toBeInTheDocument();
+
+    await user.click(within(section).getByRole('button', { name: 'Set password' }));
+    const dialog = await screen.findByRole('dialog', { name: `Set ${first}’s password` });
+    expect(dialog).toHaveTextContent('it is not emailed, and it is not shown again');
+    // Too short, then two that differ: nothing is sent.
+    await user.type(within(dialog).getByLabelText('Password'), 'short');
+    await user.click(within(dialog).getByRole('button', { name: 'Set password' }));
+    expect(await within(dialog).findByText('Use at least 10 characters.')).toBeInTheDocument();
+    await user.clear(within(dialog).getByLabelText('Password'));
+    await user.type(within(dialog).getByLabelText('Password'), 'a password for the test');
+    await user.type(within(dialog).getByLabelText('Password, again'), 'a different one entirely');
+    await user.click(within(dialog).getByRole('button', { name: 'Set password' }));
+    expect(await within(dialog).findByText('The two do not match. Type the password again.')).toBeInTheDocument();
+    expect(given.size).toBe(0);
+    await user.clear(within(dialog).getByLabelText('Password, again'));
+    await user.type(within(dialog).getByLabelText('Password, again'), 'a password for the test');
+    await user.click(within(dialog).getByRole('button', { name: 'Set password' }));
+
+    // It went to the database's own call, for that person, and the page says they can sign in.
+    await waitFor(() => expect(given.get(person.userId)).toBe('a password for the test'));
+    expect(await screen.findByText(`${first} can now sign in with ${user_.email}`)).toBeInTheDocument();
+    expect(await within(section).findByText('Can sign in')).toBeInTheDocument();
+    expect(within(section).getByRole('button', { name: 'Set a new password' })).toBeInTheDocument();
+    // The password is in nothing the app keeps or saves: only a note that it was set.
+    await waitFor(() => expect(store.getState().tables.audit.some((a) => a.action === 'password_set' && a.entityId === person.id)).toBe(true));
+    expect(JSON.stringify(store.getState().tables)).not.toContain('a password for the test');
+    expect(JSON.stringify({ ...localStorage })).not.toContain('a password for the test');
+  });
 });
+

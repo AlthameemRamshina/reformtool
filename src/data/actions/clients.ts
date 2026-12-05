@@ -49,6 +49,12 @@ export interface ClientInput {
   billsWithGst?: boolean;
   driveUrl?: string | null;
   tone?: Tone;
+  /**
+   * Only when adding: the dates the work runs between. A retainer for them is made with the
+   * client, with no fee set, so the plan has months to owe work for from the start. The fee
+   * and the rest are set on the Retainer tab by whoever handles the client's money.
+   */
+  period?: { startOn: ISODate; endOn: ISODate } | null;
 }
 
 function cleanClient(c: Ctx, input: ClientInput, base?: Client): Omit<Client, 'id' | 'tenantId'> {
@@ -92,9 +98,13 @@ function cleanClient(c: Ctx, input: ClientInput, base?: Client): Omit<Client, 'i
 /** Used by `createClient` and by turning a lead into a client. */
 export function insertClient(c: UserCtx, input: ClientInput, leadId: ID | null = null): Client {
   c.need('clients.create');
-  const row = c.add('clients', { ...cleanClient(c, input), leadId });
+  let row = c.add('clients', { ...cleanClient(c, input), leadId });
   c.refreshAccess();
   c.audit('client', row.id, 'created', `Added client ${row.name}`);
+  if (input.period) {
+    insertRetainer(c, row, { name: 'Monthly retainer', amount: 0, cycle: 'monthly', startOn: input.period.startOn, endOn: input.period.endOn });
+    if (input.period.startOn <= c.today) row = c.set('clients', row.id, { status: 'active' });
+  }
   c.notify(row.accountManagerId, 'system', `You are the account manager for ${row.name}`, 'A new client was added to your list.', `/clients/${row.id}`);
   return row;
 }
