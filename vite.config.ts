@@ -2,6 +2,10 @@ import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { fileURLToPath } from 'node:url';
+import { hosted } from './vite.hosted';
+
+// On Vercel, with Supabase connected to the project, this is the database-backed build.
+Object.assign(process.env, hosted(process.env));
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
