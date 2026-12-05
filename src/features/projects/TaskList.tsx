@@ -15,7 +15,7 @@ import { toCSV } from '@/lib/util';
 import { useOpenTask } from '@/shell/drawers';
 import { AssigneePicker } from '@/widgets/AssigneePicker';
 import { BoardChip, Button, Card, CardHeader, Checkbox, DueChip, EmptyState, LinkButton, Menu, Pagination, Pill, Popover, promptText, Spacer, Table, TBody, Td, Th, THead, Tr, usePaged, useSort, Who } from '@/ui';
-import { ORIGIN_LABEL, SOON_DAYS, STATE_LABEL, type MonthRows, type TaskRow, type TaskState } from './filter';
+import { KIND_ORDER, ORIGIN_LABEL, SOON_DAYS, STATE_LABEL, type MonthRows, type TaskRow, type TaskState } from './filter';
 import { ClientBadge, fateWords, Marks, turnStep } from './parts';
 
 /** What the month's own list says when a state leaves it empty while carried work still matches. */
@@ -81,7 +81,8 @@ function Section({ title, sub, rows, month, showBoard, carried, selectable, sele
       task: (r) => r.task.title,
       client: (r) => r.info.client?.name,
       board: (r) => r.info.board?.name,
-      stage: (r) => (r.outcome === 'dropped' ? 99 : r.outcome === 'done' || r.outcome === 'done_late' ? 98 : (r.info.stage?.position ?? 97)),
+      // By the kind of stage first (to do, being made, in review …), so boards that name their stages differently sort together.
+      stage: (r) => (r.outcome === 'dropped' ? 9999 : r.outcome === 'done' || r.outcome === 'done_late' ? 9998 : r.info.kind ? KIND_ORDER.indexOf(r.info.kind) * 100 + (r.info.stage?.position ?? 99) : 9997),
       who: (r) => r.info.responsible?.name,
       due: (r) => r.task.dueOn,
       from: (r) => r.task.workMonth,

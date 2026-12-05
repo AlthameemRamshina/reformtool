@@ -147,7 +147,7 @@ export default function CalendarPage() {
   const openTask = useOpenTask();
   const allowed = v.can('tasks.view');
   // Only the filters this page offers are read: a stray `state` or `q` in the link does not hide work.
-  const query = useMemo<TaskQuery>(() => ({ ...parseQuery(v, q.params), state: '', type: '', origin: '', q: '' }), [v, q.params]);
+  const query = useMemo<TaskQuery>(() => ({ ...parseQuery(v, q.params), stage: '', state: '', type: '', origin: '', q: '' }), [v, q.params]);
   const month = query.month;
   const first = startOfWeek(monthStart(month));
   const last = endOfWeek(monthEnd(month));

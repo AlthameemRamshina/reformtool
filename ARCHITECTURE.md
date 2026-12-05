@@ -239,6 +239,20 @@ Rules the actions enforce, whatever a screen offers:
   `QuickFilters` puts open, late, soon, pending and unassigned one click away over every list
   and board, with the rest under "More"; there is no State dropdown. `emptyWords` says why a
   state shows nothing.
+- **A task list's `stage` is a kind of stage, not a stage** (`todo, active, review, client,
+  scheduled, done`: `KIND_ORDER`). Boards name their stages differently, so the kind is what
+  can be asked of every board at once; on one board it takes in each of that board's stages
+  of the kind, and the Stage dropdown says which (`stageChoices` in `filter.ts`). It is a
+  base filter like the client or the person (`matchesBase`), so the month's figures, the
+  quick filters' counts and the board tabs are all counted inside it. Work the plans promise
+  that is not a task yet is in no stage, so `notCreated` is empty under it. The list's Stage
+  column sorts by kind first.
+- **The top of a board page is three things.** `BoardTabs` (the boards as underlined tabs,
+  with the Kanban/List switch at its end); `FilterPanel` (one card: the month and the filters
+  on its first line; the quick filters, saving the view and the export on its second; and as
+  its foot, on the kanban, `BoardHead`: the month in one line and the way to unowned work).
+  The list view has no foot: `MonthSummary` stands under the panel instead. `TaskFilters` on
+  its own is still the calendar's toolbar.
 - **The HR calendar is open to everyone and gives nothing away.** `/hr/calendar` shows
   holidays, company days, birthdays and leave, built by `calendarEntries` in
   `features/hr/calendarDays.ts` from the View alone. A birthday is a day and a month

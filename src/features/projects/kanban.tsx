@@ -311,15 +311,16 @@ export function BookLine({ data, pending }: { data: MonthRows; pending: NotCreat
 }
 
 /**
- * What stands over the columns on both board pages: the month's line and, at its end, the way
- * to the work that has no owner. The tray opens on asking, so the columns keep the page.
+ * What a board page says about its month, at the foot of its filter panel: the month's line
+ * and, at its end, the way to the work that has no owner. The tray opens on asking, so the
+ * columns keep the page.
  */
 export function BoardHead({ data, pending, unassigned, onOpen }: { data: MonthRows; pending: NotCreatedLine[]; unassigned: TaskRow[]; onOpen: (id: ID) => void }) {
   const v = useView();
   const [tray, setTray] = useState(false);
   return (
     <>
-      <div className="flex flex-none flex-wrap items-center gap-x-3 gap-y-1.5">
+      <div className="flex min-h-7 flex-none flex-wrap items-center gap-x-3 gap-y-1.5">
         <BookLine data={data} pending={pending} />
         {unassigned.length ? (
           <Button size="xs" aria-expanded={tray} className="ml-auto" onClick={() => setTray((x) => !x)}>
@@ -327,7 +328,7 @@ export function BoardHead({ data, pending, unassigned, onOpen }: { data: MonthRo
           </Button>
         ) : null}
       </div>
-      {tray ? <UnassignedTray rows={unassigned} onOpen={onOpen} /> : null}
+      {tray ? <UnassignedTray rows={unassigned} onOpen={onOpen} className="mb-1.5" /> : null}
     </>
   );
 }

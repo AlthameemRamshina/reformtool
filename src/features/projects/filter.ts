@@ -55,7 +55,7 @@ export type TaskOrigin = (typeof ORIGINS)[number];
 export const ORIGIN_LABEL: Record<TaskOrigin, string> = { plan: 'From the plan', extra: 'Extra', manual: 'Added by hand' };
 
 /** The filter keys a task list reads from the URL. */
-export const FILTER_KEYS = ['month', 'client', 'owner', 'board', 'state', 'type', 'origin', 'q'] as const;
+export const FILTER_KEYS = ['month', 'client', 'owner', 'board', 'stage', 'state', 'type', 'origin', 'q'] as const;
 
 export interface TaskQuery {
   month: MonthKey;
@@ -65,6 +65,12 @@ export interface TaskQuery {
   owner: string;
   /** A board's id; an id that matches no board shows nothing. Null for every board. */
   boardId: ID | null;
+  /**
+   * A kind of stage (to do, being made, in review …), or '' for any. Boards name their stages
+   * differently, so the kind is what can be asked of every board at once: on one board it
+   * takes in each of that board's stages of the kind.
+   */
+  stage: StageKind | '';
   state: TaskState | '';
   type: string;
   origin: TaskOrigin | '';
@@ -85,12 +91,14 @@ export function parseQuery(v: View, params: URLSearchParams, boardId?: ID): Task
   const origin = get('origin');
   const owner = get('owner');
   const boardKey = get('board');
+  const stage = get('stage');
   const board = boardKey ? v.boards.find((b) => b.id === boardKey || b.slug === boardKey) : undefined;
   return {
     month: isMonthKey(month) ? month : v.month,
     client: get('client'),
     owner: owner === 'me' ? v.me : owner,
     boardId: boardId ?? (boardKey ? (board?.id ?? boardKey) : null),
+    stage: (KIND_ORDER as readonly string[]).includes(stage) ? (stage as StageKind) : '',
     state: (STATES as readonly string[]).includes(state) ? (state as TaskState) : '',
     type: get('type'),
     origin: (ORIGINS as readonly string[]).includes(origin) ? (origin as TaskOrigin) : '',
@@ -101,6 +109,7 @@ export function parseQuery(v: View, params: URLSearchParams, boardId?: ID): Task
 /** Every filter except the month and the state. */
 export function matchesBase(v: View, q: TaskQuery, t: Task): boolean {
   if (q.boardId && t.boardId !== q.boardId) return false;
+  if (q.stage && v.kindOf(t.stageId) !== q.stage) return false;
   if (q.client && (q.client === 'none' ? t.clientId != null : t.clientId !== q.client)) return false;
   if (q.owner) {
     if (q.owner === 'none') {
@@ -254,7 +263,7 @@ export function emptyWords(m: MonthRows, today: ISODate): { title: string; body:
   const q = m.query;
   if (!q.state) return null;
   const month = fmtMonth(m.month);
-  const others = !!(q.client || q.owner || q.type || q.origin || q.q);
+  const others = !!(q.client || q.owner || q.stage || q.type || q.origin || q.q);
   const scope = others ? ' That is with the other filters on: take one off to look wider.' : '';
   const before = monthName(addMonths(m.month, -1));
   switch (q.state) {
@@ -303,6 +312,8 @@ export interface NotCreatedLine {
  */
 export function notCreated(v: View, q: TaskQuery, agency: AgencyMonth): NotCreatedLine[] {
   if (q.state && q.state !== 'open') return [];
+  // Work that is not a task yet is in no stage.
+  if (q.stage) return [];
   if (q.origin && q.origin !== 'plan') return [];
   if (q.client === 'none') return [];
   const everything = v.scope('tasks.view') === 'all';
@@ -320,6 +331,37 @@ export function notCreated(v: View, q: TaskQuery, agency: AgencyMonth): NotCreat
     }
   }
   return out;
+}
+
+// ---------------------------------------------------------------- the kinds of stage to pick from
+
+export interface StageChoice {
+  kind: StageKind;
+  name: string;
+  /** How many rows the page would show with this kind chosen and every other filter as it is. */
+  count: number;
+  /** On one board: that board's own stages of the kind, by name. Empty for every board at once. */
+  stages: string[];
+}
+
+/**
+ * The kinds of stage a task list can be narrowed to, in the order work passes through them.
+ * A kind is offered when a board in view has a stage of it, or a row on show is in one.
+ */
+export function stageChoices(v: View, q: TaskQuery): StageChoice[] {
+  const wide = monthRows(v, { ...q, stage: '' });
+  const rows = [...wide.own, ...wide.carried];
+  const boards = q.boardId ? v.boards.filter((b) => b.id === q.boardId) : visibleBoards(v);
+  const live = new Set<StageKind>();
+  for (const b of boards) for (const s of v.stagesOf(b.id)) live.add(s.kind);
+  for (const r of rows) if (r.info.kind) live.add(r.info.kind);
+  const own = q.boardId ? v.stagesOf(q.boardId) : [];
+  return KIND_ORDER.filter((k) => live.has(k)).map((kind) => ({
+    kind,
+    name: KIND_NAME[kind],
+    count: rows.filter((r) => r.info.kind === kind).length,
+    stages: own.filter((s) => s.kind === kind).map((s) => s.name),
+  }));
 }
 
 // ---------------------------------------------------------------- one line per board

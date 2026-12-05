@@ -16,7 +16,7 @@ import { addMonths, fmtMonth, fmtMonthShort, monthName } from '@/lib/dates';
 import { cn, sortBy, uniq } from '@/lib/util';
 import { useQuery } from '@/shell/params';
 import { Avatar, BoardChip, Button, Combobox, Dialog, Dot, DueChip, Field, LinkButton, MonthPicker, Pill, SearchInput, Select, Spacer, Switch, Tag, Textarea, Toolbar, linkClass, type ComboOption } from '@/ui';
-import { boardTabs, FILTER_KEYS, MORE_STATES, monthRows, notCreated, ORIGIN_LABEL, ORIGINS, QUICK_STATES, STATE_LABEL, stateMatches, visibleBoards, type MonthRows, type NotCreatedLine, type TaskQuery, type TaskRow, type TaskState } from './filter';
+import { boardTabs, FILTER_KEYS, MORE_STATES, monthRows, notCreated, ORIGIN_LABEL, ORIGINS, QUICK_STATES, stageChoices, STATE_LABEL, stateMatches, visibleBoards, type MonthRows, type NotCreatedLine, type TaskQuery, type TaskRow, type TaskState } from './filter';
 
 // ---------------------------------------------------------------- small readings of a task
 
@@ -277,11 +277,18 @@ function ClientDialog({ open, task, to, onDone }: { open: boolean; task: Task; t
 
 // ---------------------------------------------------------------- the filter row
 
-/** The filters every task list shares. They live in the URL, so a filtered list can be linked and saved. */
-export function TaskFilters({ query, showBoard, end, only }: { query: TaskQuery; showBoard?: boolean; end?: ReactNode; only?: ReadonlyArray<'q' | 'client' | 'owner' | 'type' | 'origin'> }) {
+type FilterKey = 'q' | 'stage' | 'client' | 'owner' | 'type' | 'origin';
+
+/**
+ * The filters every task list shares. They live in the URL, so a filtered list can be linked
+ * and saved. The month comes first: it is what every other filter is read within. `only`
+ * names the ones a page wants (the stage is offered only where it is asked for by name, or
+ * where nothing is left out).
+ */
+export function TaskFilters({ query, showBoard, end, only, className }: { query: TaskQuery; showBoard?: boolean; end?: ReactNode; only?: ReadonlyArray<FilterKey>; className?: string }) {
   const v = useView();
   const q = useQuery();
-  const has = (k: 'q' | 'client' | 'owner' | 'type' | 'origin') => !only || only.includes(k);
+  const has = (k: FilterKey) => !only || only.includes(k);
   const scope = useMemo(() => (showBoard || !query.boardId ? v.tasks : v.tasks.filter((t) => t.boardId === query.boardId)), [v, showBoard, query.boardId]);
 
   const clients = useMemo<ComboOption[]>(() => {
@@ -307,6 +314,20 @@ export function TaskFilters({ query, showBoard, end, only }: { query: TaskQuery;
     return [{ value: 'me', label: 'Me' }, { value: 'none', label: 'Nobody yet', sub: 'Someone’s turn, and nobody to do it' }, ...others];
   }, [scope, v]);
 
+  // The kinds of stage, each with how many rows it would leave and, on one board, which of its stages it takes in.
+  const stages = useMemo<ComboOption[]>(
+    () =>
+      has('stage')
+        ? stageChoices(v, query).map((c) => ({
+            value: c.kind,
+            label: c.name,
+            sub: c.stages.length && !(c.stages.length === 1 && c.stages[0] === c.name) ? c.stages.join(', ') : undefined,
+            right: <span className="num text-xs font-semibold text-ink3">{c.count}</span>,
+          }))
+        : [],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [v, query, only],
+  );
   const boards = useMemo<ComboOption[]>(() => visibleBoards(v).map((b) => ({ value: b.id, label: b.name, dot: b.color })), [v]);
   const types = useMemo<ComboOption[]>(() => sortBy(uniq(scope.map((t) => t.type)), (x) => x.toLowerCase()).map((x) => ({ value: x, label: x })), [scope]);
   const owner = q.get('owner');
@@ -314,9 +335,11 @@ export function TaskFilters({ query, showBoard, end, only }: { query: TaskQuery;
   const active = q.activeCount(['view']);
 
   return (
-    <Toolbar>
-      {has('q') ? <SearchInput value={q.get('q')} onChange={(text) => q.set({ q: text })} placeholder="Search tasks" className="w-[196px]" /> : null}
+    <Toolbar className={className}>
       <MonthPicker value={query.month} onChange={(m) => q.set({ month: m === v.month ? null : m })} />
+      {has('q') ? <SearchInput value={q.get('q')} onChange={(text) => q.set({ q: text })} placeholder="Search tasks" className="w-[196px]" /> : null}
+      {has('q') ? <span aria-hidden="true" className="mx-0.5 h-5 w-px flex-none bg-line" /> : null}
+      {has('stage') ? <Combobox variant="chip" label="Stage" options={stages} value={query.stage || null} onChange={(x) => q.set({ stage: x })} clearable searchable={false} width={260} /> : null}
       {has('client') ? <Combobox variant="chip" label="Client" options={clients} value={query.client || null} onChange={(x) => q.set({ client: x })} clearable searchable /> : null}
       {has('owner') ? <Combobox variant="chip" label="Person" options={people} value={owner === v.me ? 'me' : owner || null} onChange={(x) => q.set({ owner: x })} clearable searchable /> : null}
       {showBoard ? <Combobox variant="chip" label="Board" options={boards} value={query.boardId} onChange={(x) => q.set({ board: x })} clearable /> : null}
@@ -328,7 +351,7 @@ export function TaskFilters({ query, showBoard, end, only }: { query: TaskQuery;
         </LinkButton>
       ) : null}
       <Spacer />
-      {/* One group, so the switch, the saved view and the export wrap to the next line together and stay at the far end. */}
+      {/* One group, so the saved view and the export wrap to the next line together and stay at the far end. */}
       {end ? <div className="ml-auto flex flex-none items-center gap-2">{end}</div> : null}
     </Toolbar>
   );
@@ -349,7 +372,7 @@ export function QuickFilters({ query }: { query: TaskQuery }) {
   }, [v, query]);
   const more = (MORE_STATES as readonly string[]).includes(query.state) ? query.state : null;
   return (
-    <div role="group" aria-label="Quick filters" className="flex flex-none flex-wrap items-center gap-1.5">
+    <div role="group" aria-label="Quick filters" className="flex min-w-0 flex-wrap items-center gap-1">
       {QUICK_STATES.map(({ state, hint, bad }) => {
         const on = query.state === state;
         const n = counts.get(state) ?? 0;
@@ -360,15 +383,36 @@ export function QuickFilters({ query }: { query: TaskQuery }) {
             aria-pressed={on}
             title={hint}
             onClick={() => q.set({ state: on ? null : state })}
-            className={cn('ui-press inline-flex h-8 flex-none items-center gap-1.5 rounded-full border px-3 text-sm whitespace-nowrap transition-colors', on ? 'border-ink bg-ink font-semibold text-white' : 'border-line bg-white text-ink2 hover:bg-bg hover:text-ink')}
+            className={cn('ui-press inline-flex h-[30px] flex-none items-center gap-1.5 rounded-ctl pr-1.5 pl-2.5 text-sm whitespace-nowrap transition-colors', on ? 'bg-ink font-semibold text-white' : 'font-medium text-ink2 hover:bg-bg hover:text-ink')}
           >
             {STATE_LABEL[state]}
-            <span className={cn('num text-xs font-semibold', on ? 'text-white/75' : bad && n > 0 ? 'text-action-ink' : 'text-ink3')}>{n}</span>
+            <span className={cn('num min-w-[22px] rounded-full px-1.5 py-0.5 text-center text-2xs leading-none font-semibold', on ? 'bg-white/20 text-white' : bad && n > 0 ? 'bg-action-tint text-action-ink' : 'bg-line2 text-ink2')}>{n}</span>
           </button>
         );
       })}
-      <Combobox variant="chip" label="More" options={MORE_STATES.map((s) => ({ value: s, label: STATE_LABEL[s] }))} value={more} onChange={(x) => q.set({ state: x })} clearable />
+      <span aria-hidden="true" className="mx-1 h-5 w-px flex-none bg-line" />
+      <Combobox variant="chip" label="More" options={MORE_STATES.map((s) => ({ value: s, label: STATE_LABEL[s] }))} value={more} onChange={(x) => q.set({ state: x })} clearable className={more ? undefined : 'h-[30px] border-transparent'} />
     </div>
+  );
+}
+
+/**
+ * Everything a board page is narrowed by, as one panel. Its first line is the month and the
+ * filters. Its second is the ways of reading the list: the states one click away and, at the
+ * far end, whatever the page adds (`end`: saving this reading as a view, exporting it). Under
+ * them is what the page has to say about the month (`foot`: the board's line of figures, and
+ * the way to unowned work).
+ */
+export function FilterPanel({ query, end, foot }: { query: TaskQuery; end?: ReactNode; foot?: ReactNode }) {
+  return (
+    <section aria-label="Filters" className="flex flex-none flex-col rounded-card border border-line bg-white shadow-card">
+      <TaskFilters query={query} className="px-3 py-2.5" />
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-line2 px-2.5 py-2">
+        <QuickFilters query={query} />
+        {end ? <div className="ml-auto flex flex-none items-center gap-2">{end}</div> : null}
+      </div>
+      {foot ? <div className="flex flex-col gap-2.5 rounded-b-card border-t border-line2 bg-bg/60 px-3.5 py-2">{foot}</div> : null}
+    </section>
   );
 }
 
@@ -378,7 +422,7 @@ export function QuickFilters({ query }: { query: TaskQuery }) {
  * board by board. Its number is what is still not done there; a second one says how much of
  * that is overdue.
  */
-export function BoardTabs({ query, current }: { query: TaskQuery; current: ID | null }) {
+export function BoardTabs({ query, current, end }: { query: TaskQuery; current: ID | null; end?: ReactNode }) {
   const v = useView();
   const q = useQuery();
   const tabs = useMemo(() => {
@@ -392,31 +436,35 @@ export function BoardTabs({ query, current }: { query: TaskQuery; current: ID | 
     return keep.toString() ? `?${keep.toString()}` : '';
   }, [q]);
   return (
-    <nav aria-label="Boards" className="-mx-1 flex flex-none items-center gap-1.5 overflow-x-auto px-1 py-0.5">
-      {tabs.map(({ board, open, late, words }) => {
-        const on = (board?.id ?? null) === current;
-        return (
-          <Link
-            key={board?.id ?? 'all'}
-            to={board ? `/projects/board/${board.slug}${search}` : `/projects${search}`}
-            aria-current={on ? 'page' : undefined}
-            title={words}
-            data-board={board?.id ?? 'all'}
-            className={cn('ui-press inline-flex h-9 flex-none items-center gap-2 rounded-ctl border px-3 text-base whitespace-nowrap transition-colors', on ? 'border-ink bg-white font-semibold text-ink shadow-card' : 'border-line bg-white font-medium text-ink2 hover:bg-bg hover:text-ink')}
-          >
-            {board ? <Dot color={board.color} /> : <LayoutGrid size={14} aria-hidden="true" />}
-            <span>{board ? board.name : 'All boards'}</span>
-            {open > 0 ? (
-              <span className="num text-xs font-semibold text-ink3">
-                {open}
-                <span className="sr-only"> still not done</span>
-              </span>
-            ) : null}
-            {late > 0 ? <span className="num text-xs font-semibold text-action-ink">{late} late</span> : null}
-          </Link>
-        );
-      })}
-    </nav>
+    // One line under the whole row; the board being looked at is the one that breaks it with its own.
+    <div className="flex flex-none items-end gap-3 border-b border-line">
+      <nav aria-label="Boards" className="-mb-px flex min-w-0 flex-1 items-stretch gap-0.5 overflow-x-auto">
+        {tabs.map(({ board, open, late, words }) => {
+          const on = (board?.id ?? null) === current;
+          return (
+            <Link
+              key={board?.id ?? 'all'}
+              to={board ? `/projects/board/${board.slug}${search}` : `/projects${search}`}
+              aria-current={on ? 'page' : undefined}
+              title={words}
+              data-board={board?.id ?? 'all'}
+              className={cn('group inline-flex h-10 flex-none items-center gap-2 border-b-2 px-3 text-base whitespace-nowrap transition-colors', on ? 'border-ink font-semibold text-ink' : 'border-transparent font-medium text-ink2 hover:border-line hover:text-ink')}
+            >
+              {board ? <Dot color={board.color} /> : <LayoutGrid size={14} aria-hidden="true" />}
+              <span>{board ? board.name : 'All boards'}</span>
+              {open > 0 ? (
+                <span className={cn('num min-w-[22px] rounded-full px-1.5 py-0.5 text-center text-2xs leading-none font-semibold transition-colors', on ? 'bg-ink text-white' : 'bg-line2 text-ink2 group-hover:bg-line')}>
+                  {open}
+                  <span className="sr-only"> still not done</span>
+                </span>
+              ) : null}
+              {late > 0 ? <span className="num text-xs font-semibold text-action-ink">{late} late</span> : null}
+            </Link>
+          );
+        })}
+      </nav>
+      {end ? <div className="flex flex-none items-center gap-2 pb-1.5">{end}</div> : null}
+    </div>
   );
 }
 

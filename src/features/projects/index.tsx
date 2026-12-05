@@ -25,7 +25,7 @@ import CalendarPage from './CalendarPage';
 import { boardCards, emptyWords, monthRows, notCreated, orderRows, parseQuery, visibleBoards, type MonthRows } from './filter';
 import { BoardHead, KANBAN_HEIGHT, KanbanFrame, KindColumns, offBoard, OffBoardNote, OffBoardOnly } from './kanban';
 import NewTaskDialog from './NewTaskDialog';
-import { BoardTabs, isNarrowed, MonthSummary, QuickFilters, TaskFilters } from './parts';
+import { BoardTabs, FilterPanel, isNarrowed, MonthSummary } from './parts';
 import { csvOf, TaskSections } from './TaskList';
 
 /**
@@ -108,27 +108,32 @@ function AllBoards() {
           ) : null
         }
       />
-      <BoardTabs query={query} current={null} />
-      <TaskFilters
+      <BoardTabs
+        query={query}
+        current={null}
+        end={
+          <Segmented
+            size="sm"
+            aria-label="Show as"
+            value={view}
+            onChange={(x) => q.set({ view: x === 'list' ? 'list' : null })}
+            options={[
+              { value: 'kanban', label: 'Kanban' },
+              { value: 'list', label: 'List' },
+            ]}
+          />
+        }
+      />
+      <FilterPanel
         query={query}
         end={
           <>
-            <Segmented
-              size="sm"
-              aria-label="Show as"
-              value={view}
-              onChange={(x) => q.set({ view: x === 'list' ? 'list' : null })}
-              options={[
-                { value: 'kanban', label: 'Kanban' },
-                { value: 'list', label: 'List' },
-              ]}
-            />
             <SaveViewButton suggestedName={`${fmtMonth(query.month)} tasks`} />
             {v.can('data.export') ? <IconButton icon={Download} label="Export these tasks as a spreadsheet" size="sm" disabled={shown === 0} onClick={() => downloadCSV(`tasks-${query.month}`, csvOf(v, data))} /> : null}
           </>
         }
+        foot={view === 'list' ? null : <BoardHead data={data} pending={pending} unassigned={unassigned} onOpen={openTask} />}
       />
-      <QuickFilters query={query} />
       {view === 'list' ? (
         <>
           <MonthSummary data={data} pending={pending} plansLink={v.can('clients.view')} />
@@ -136,7 +141,6 @@ function AllBoards() {
         </>
       ) : (
         <>
-          <BoardHead data={data} pending={pending} unassigned={unassigned} onOpen={openTask} />
           {cardCount === 0 && offBoard(data) > 0 ? (
             <OffBoardOnly data={data} onList={toList} />
           ) : cardCount === 0 ? (

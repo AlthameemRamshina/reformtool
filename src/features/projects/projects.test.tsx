@@ -17,7 +17,8 @@ import { isUnassigned, nextStage, stepAt } from '@/domain/tasks';
 import type { StageKind, Task } from '@/domain/types';
 import { addDays, dateOfTs, eachDay, fmtLong, monthEnd, monthKey, monthStart } from '@/lib/dates';
 import { closeApp, currentView, freshData, installDom, NOW, openApp, SEED, signInAs, tables, TODAY, type OpenApp } from '@/test/app';
-import { boardCards, counters, emptyWords, KIND_NAME, KIND_ORDER, monthRows, parseQuery, QUICK_STATES, SOON_DAYS, STATE_LABEL, visibleBoards } from './filter';
+import { agencyMonth } from '@/data/select';
+import { boardCards, counters, emptyWords, KIND_NAME, KIND_ORDER, monthRows, notCreated, parseQuery, QUICK_STATES, SOON_DAYS, stageChoices, STATE_LABEL, visibleBoards } from './filter';
 import { csvOf } from './TaskList';
 
 beforeAll(installDom);
@@ -1672,5 +1673,100 @@ describe('every page, for everyone who may open it', () => {
       await openApp(`/projects/board/${onlyOurs.slug}`, SEED.secondOwnerUserId, SECOND);
       expect(await screen.findByText('There is no board at this address', undefined, LONG)).toBeInTheDocument();
     }
+  });
+});
+
+describe('narrowing by the kind of stage', () => {
+  it('shows only the work in stages of that kind, on every board, and each kind’s count is what choosing it shows', async () => {
+    await openApp('/projects?view=list', FOUNDER);
+    await summary();
+    const v = currentView();
+    const none = parseQuery(v, new URLSearchParams());
+    const all = monthRows(v, none);
+    const everything = [...all.own, ...all.carried];
+    const choices = stageChoices(v, none);
+    // In the order work passes through them, and between them every row that is in a stage at all.
+    expect(choices.map((c) => c.kind)).toEqual(KIND_ORDER.filter((k) => choices.some((c) => c.kind === k)));
+    expect(choices.map((c) => c.name)).toEqual(choices.map((c) => KIND_NAME[c.kind]));
+    expect(choices.reduce((n, c) => n + c.count, 0)).toBe(everything.filter((r) => r.info.kind).length);
+    expect(choices.filter((c) => c.count > 0).length).toBeGreaterThan(1);
+    for (const c of choices) {
+      const m = monthRows(v, parseQuery(v, new URLSearchParams(`stage=${c.kind}`)));
+      const rows = [...m.own, ...m.carried];
+      expect(rows, c.kind).toHaveLength(c.count);
+      for (const r of rows) expect(r.info.kind).toBe(c.kind);
+      // The month's figures are counted from the same rows, so they still add up.
+      expect(m.book.planned).toBe(m.book.done + m.book.doneLate + m.book.open + m.book.dropped);
+      // Every board at once: no board's own stage names to give.
+      expect(c.stages).toEqual([]);
+    }
+    // The count follows the other filters, a state among them.
+    const late = parseQuery(v, new URLSearchParams('state=late'));
+    const lateRows = monthRows(v, late);
+    expect(stageChoices(v, late).reduce((n, c) => n + c.count, 0)).toBe([...lateRows.own, ...lateRows.carried].filter((r) => r.info.kind).length);
+    // A word that is not a kind of stage is no filter, and work that is not a task yet is in no stage.
+    expect(parseQuery(v, new URLSearchParams('stage=nonsense')).stage).toBe('');
+    expect(notCreated(v, parseQuery(v, new URLSearchParams('stage=todo')), agencyMonth(v, v.month))).toEqual([]);
+  });
+
+  it('is picked beside the other filters, travels with the board tabs, and comes off with the rest', async () => {
+    const { user, url } = await openApp('/projects?view=list', FOUNDER);
+    await summary();
+    const v = currentView();
+    const choices = stageChoices(v, parseQuery(v, new URLSearchParams()));
+    const pick = choices.find((c) => c.count > 0 && c.kind !== 'todo') ?? choices.find((c) => c.count > 0)!;
+    await user.click(screen.getByRole('combobox', { name: 'Stage' }));
+    for (const c of choices) expect(await screen.findByRole('option', { name: new RegExp(`^${esc(c.name)}\\s*${c.count}$`) })).toBeInTheDocument();
+    await user.click(screen.getByRole('option', { name: new RegExp(`^${esc(pick.name)}\\s*${pick.count}$`) }));
+    await waitFor(() => expect(url()).toBe(`/projects?view=list&stage=${pick.kind}`));
+    expect(screen.getByRole('combobox', { name: `Stage: ${pick.name}` })).toBeInTheDocument();
+    await waitFor(() => {
+      const shown = [...document.querySelectorAll<HTMLElement>('tr[data-task]')];
+      expect(shown.length).toBeGreaterThan(0);
+      for (const r of shown) expect(v.kindOf(taskNow(r.dataset.task!).stageId)).toBe(pick.kind);
+    });
+    // The quick filters count within it, and every board's tab keeps it.
+    const within_ = monthRows(v, parseQuery(v, new URLSearchParams(`stage=${pick.kind}`)));
+    expect(chipCount('Still not done')).toBe([...within_.own, ...within_.carried].filter((r) => open(r.task)).length);
+    for (const a of tabLinks()) expect(a.getAttribute('href')).toContain(`stage=${pick.kind}`);
+    await user.click(screen.getByRole('button', { name: 'Clear filters' }));
+    await waitFor(() => expect(url()).toBe('/projects?view=list'));
+    expect(screen.getByRole('combobox', { name: 'Stage' })).toBeInTheDocument();
+  });
+
+  it('on one board, says which of that board’s own stages each kind takes in, and narrows its cards', async () => {
+    await openApp('/projects', FOUNDER);
+    const v = currentView();
+    // A board with two stages of one kind, so a kind is more than a column.
+    const board = visibleBoards(v).find((b) => KIND_ORDER.some((k) => v.stagesOf(b.id).filter((s) => s.kind === k).length > 1)) ?? visibleBoards(v)[0]!;
+    closeApp();
+    const { user, url } = await openApp(`/projects/board/${board.slug}`, FOUNDER);
+    const x = currentView();
+    const own = parseQuery(x, new URLSearchParams(), board.id);
+    const choices = stageChoices(x, own);
+    for (const c of choices) expect(c.stages).toEqual(x.stagesOf(board.id).filter((s) => s.kind === c.kind).map((s) => s.name));
+    const pick = choices.find((c) => c.count > 0)!;
+    await user.click(await screen.findByRole('combobox', { name: 'Stage' }, LONG));
+    const many = choices.find((c) => c.stages.length > 1);
+    if (many) expect(await screen.findByRole('option', { name: new RegExp(`^${esc(many.name)}\\s*${esc(many.stages.join(', '))}\\s*${many.count}$`) })).toBeInTheDocument();
+    await user.click(await screen.findByRole('option', { name: new RegExp(`^${esc(pick.name)}`) }));
+    await waitFor(() => expect(url()).toBe(`/projects/board/${board.slug}?stage=${pick.kind}`));
+    await waitFor(() => {
+      const cards = [...document.querySelectorAll<HTMLElement>('[data-task]:not(tr)')];
+      expect(cards.length).toBeGreaterThan(0);
+      for (const c of cards) expect(x.kindOf(taskNow(c.dataset.task!).stageId)).toBe(pick.kind);
+    });
+  });
+
+  it('the list’s Stage column sorts by the kind of stage, whatever each board calls its stages', async () => {
+    const { user } = await openApp('/projects?view=list&state=open', FOUNDER);
+    await summary();
+    const v = currentView();
+    const own = await region(/its own work/);
+    await user.click(within(own).getByRole('button', { name: /Stage/ }));
+    const order = rowsIn(own).map((r) => v.kindOf(taskNow(r.dataset.task!).stageId));
+    expect(order.length).toBeGreaterThan(1);
+    const at = order.map((k) => KIND_ORDER.indexOf(k as StageKind));
+    expect(at).toEqual([...at].sort((a, b) => a - b));
   });
 });
