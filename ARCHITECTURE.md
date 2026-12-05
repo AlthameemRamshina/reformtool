@@ -441,13 +441,14 @@ the in-browser build only. Tests always run the in-browser build unless they cal
 `setRemoteForTests(true)`.
 
 **The build Vercel makes.** A Vercel project connected to this repository builds every push
-to `main`. When Supabase's Vercel integration is connected to that project, the build is the
-database-backed one with nothing else to set: `vite.hosted.ts` (run by `vite.config.ts`)
-hands the integration's two public values (`NEXT_PUBLIC_SUPABASE_URL` and the publishable
-key) on under the `VITE_` names the app reads, and sets `VITE_BACKEND=supabase`. It does this
-only on Vercel's own builds (`VERCEL` is set there), and passes on nothing else the
-integration provides: the secret key and the database password never get a `VITE_` name.
-`VITE_BACKEND=mock` on the Vercel project keeps it the in-browser build.
+to `main`. That build is the database-backed one when the Vercel project has the workspace's
+two public Supabase values under the names the app reads, `VITE_SUPABASE_URL` and
+`VITE_SUPABASE_PUBLISHABLE_KEY` (the same values as in `.env.local`); `vite.hosted.ts` (run
+by `vite.config.ts`) then sets `VITE_BACKEND=supabase`, on Vercel's own builds only (`VERCEL`
+is set there). Without the two values the build is the in-browser one, and `VITE_BACKEND=mock`
+keeps it so. What Supabase's Vercel integration fills in (`NEXT_PUBLIC_SUPABASE_URL` and the
+rest) is deliberately not read: connected from Vercel's side it makes a new, empty database,
+and following it gave a sign-in page nobody could get through (5 December 2026).
 `scripts/deploy-vercel.sh` builds on this machine and uploads the files, so it is unaffected.
 
 **The shape.** The screens, the View and the actions are unchanged: they still read and write
