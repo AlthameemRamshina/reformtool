@@ -454,6 +454,7 @@ function namedIn(c: Ctx, userId: ID): string[] {
     c.all('attendance').filter((a) => a.userId === userId).length +
     c.all('leaveRequests').filter((r) => r.userId === userId).length +
     c.all('timeLogs').filter((l) => l.userId === userId).length +
+    c.all('workReports').filter((r) => r.userId === userId).length +
     c.all('expenses').filter((e) => e.submittedBy === userId).length;
   return [
     n(tasks, 'task', 'tasks'),

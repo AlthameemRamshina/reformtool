@@ -191,7 +191,8 @@ describe('Reform Media’s workspace: nothing invented', () => {
       expect(m.hr, m.id).toEqual({ employeeCode: '', employment: m.hr.employment, phone: '', dob: null, address: '', emergency: null, documents: [], salary: null });
       expect(m.capacity).toBeNull();
     }
-    expect(T.users.every((u) => u.email.endsWith('.example'))).toBe(true);
+    // Everyone at Reform signs in with <name>@reformmedia.co (the founder, 6 December 2026); the platform's own seat is not Reform's.
+    expect(T.users.filter((u) => !u.platformAdmin).every((u) => /^[a-z]+@reformmedia\.co$/.test(u.email))).toBe(true);
     expect(new Set(T.users.map((u) => u.email)).size).toBe(T.users.length);
   });
 

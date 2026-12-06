@@ -15,7 +15,7 @@
  */
 import type { ID, ISODate, TableName, Tables, TS } from '@/domain/types';
 
-export const SCHEMA = 5;
+export const SCHEMA = 6;
 
 export function emptyTables(): Tables {
   return {
@@ -48,6 +48,7 @@ export function emptyTables(): Tables {
     taskEvents: [],
     taskComments: [],
     timeLogs: [],
+    workReports: [],
     approvals: [],
     shoots: [],
     mediaContacts: [],

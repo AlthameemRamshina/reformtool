@@ -565,6 +565,32 @@ export interface TimeLog extends Row {
   at: TS;
 }
 
+/** Work that is on no task, written into a day's report: a meeting, a client call, a recce. */
+export interface OtherWork {
+  id: ID;
+  what: string;
+  minutes: number;
+  note: string;
+}
+
+/**
+ * One person's report of one day's work: there is at most one per person and day.
+ * The time on tasks is not kept here. It is that person's time logs for the day (`TimeLog`),
+ * so a task's hours and a person's report are the same entries and cannot disagree.
+ */
+export interface WorkReport extends Row {
+  userId: ID;
+  date: ISODate;
+  other: OtherWork[];
+  /** What the person wants to say about the day. */
+  remarks: string;
+  /** When it was handed in. Null while it is a draft, which only its writer sees. */
+  submittedAt: TS | null;
+  /** When it, or the day's time, last changed after it was handed in. */
+  changedAt: TS | null;
+  createdAt: TS;
+}
+
 /** One round of client approval. Every round is kept. */
 export interface Approval extends Row {
   taskId: ID;
@@ -894,6 +920,7 @@ export interface Tables {
   taskEvents: TaskEvent[];
   taskComments: TaskComment[];
   timeLogs: TimeLog[];
+  workReports: WorkReport[];
   approvals: Approval[];
   shoots: Shoot[];
   mediaContacts: MediaContact[];

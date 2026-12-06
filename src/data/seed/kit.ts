@@ -38,6 +38,7 @@ export function emptyTables(): Tables {
     taskEvents: [],
     taskComments: [],
     timeLogs: [],
+    workReports: [],
     approvals: [],
     shoots: [],
     mediaContacts: [],

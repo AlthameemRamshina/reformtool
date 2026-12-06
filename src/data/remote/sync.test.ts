@@ -15,7 +15,7 @@ import { emptyTables, store } from '@/data/store';
 import { buildView, type View } from '@/data/view';
 import type { ID, Tables } from '@/domain/types';
 import { as, openDb, seedDb } from '@/test/pg';
-import { addTaskComment, createClient, createMonth, createTask, deleteBoard, invitePerson, moveTask, savePlan, setBoardPeople, setPersonAccess, updateClient } from '@/data/actions';
+import { addTaskComment, createClient, createMonth, createTask, deleteBoard, invitePerson, logTime, moveTask, savePlan, saveReport, setBoardPeople, setPersonAccess, updateClient } from '@/data/actions';
 import { planFor } from '@/domain/plans';
 import { RepoError } from '@/domain/types';
 import { authIdOf, giveSignIn, stored } from '@/test/pg';
@@ -53,7 +53,7 @@ function viewOf(tables: Tables, userId: ID, tenantId: ID): View {
   return buildView(tables, st.session, TODAY);
 }
 
-const FIELDS = ['users', 'members', 'roles', 'boards', 'stages', 'services', 'packages', 'shifts', 'holidays', 'companyDays', 'clients', 'retainers', 'planVersions', 'fileLinks', 'tasks', 'ledger', 'taskEvents', 'taskComments', 'timeLogs', 'approvals', 'shoots', 'mediaContacts', 'savedViews', 'notifications', 'audit'] as const;
+const FIELDS = ['users', 'members', 'roles', 'boards', 'stages', 'services', 'packages', 'shifts', 'holidays', 'companyDays', 'clients', 'retainers', 'planVersions', 'fileLinks', 'tasks', 'ledger', 'taskEvents', 'taskComments', 'timeLogs', 'workReports', 'approvals', 'shoots', 'mediaContacts', 'savedViews', 'notifications', 'audit'] as const;
 
 const plain = (rows: unknown): Array<{ id: string }> => (JSON.parse(JSON.stringify(rows)) as Array<{ id: string }>).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
@@ -425,5 +425,91 @@ describe('the walls', () => {
   it('somebody who has not signed in gets nothing and changes nothing', async () => {
     await expect(as(db, null).pull(null)).rejects.toThrow();
     await expect(as(db, null).push([])).rejects.toThrow();
+  });
+});
+
+describe('daily work reports', () => {
+  const DAY = '2026-11-29'; // a Sunday: nobody in the sample has time or a report on it
+
+  it('a person writes their day; the draft is theirs alone, and once handed in it reaches whoever reads their reports', async () => {
+    await enter('u_anjali');
+    const [a, b] = tables().tasks.filter((t) => t.tenantId === REFORM && !t.cancelledAt && !t.completedAt && t.steps.some((s) => s.userId === 'u_anjali'));
+    const draft = await saveReport(DAY, { lines: [{ taskId: a!.id, minutes: 90, note: 'First cut' }, { taskId: b!.id, minutes: 45 }], other: [{ what: 'Client call', minutes: 30 }], remarks: 'Waiting on the fonts.' });
+    const kept = (await stored(db, 'workReports')).find((r) => r.id === draft.id)!;
+    expect(kept).toMatchObject({ userId: 'u_anjali', date: DAY, submittedAt: null, remarks: 'Waiting on the fonts.' });
+    const logs = (await stored(db, 'timeLogs')).filter((l) => l.userId === 'u_anjali' && l.date === DAY);
+    expect(logs.map((l) => [l.taskId, l.minutes])).toEqual([[a!.id, 90], [b!.id, 45]]);
+
+    // The founder reads everyone's reports, and is not handed a draft. The time is hers to see as any time is.
+    stop();
+    await enter(OWNER);
+    expect(tables().workReports.some((r) => r.id === draft.id)).toBe(false);
+    expect(tables().timeLogs.filter((l) => l.userId === 'u_anjali' && l.date === DAY)).toHaveLength(2);
+
+    stop();
+    await enter('u_anjali');
+    expect(tables().workReports.some((r) => r.id === draft.id)).toBe(true);
+    const sent = await saveReport(DAY, { lines: logs.map((l) => ({ id: l.id, taskId: l.taskId, minutes: l.minutes, note: l.note })), other: draft.other, remarks: draft.remarks }, { submit: true });
+    expect(sent.submittedAt).not.toBeNull();
+    // Time logged from the task afterwards marks the report, in the same save.
+    await logTime(a!.id, { date: DAY, minutes: 15 });
+    expect((await stored(db, 'workReports')).find((r) => r.id === draft.id)!.changedAt).not.toBeNull();
+
+    stop();
+    await enter(OWNER);
+    expect(tables().workReports.find((r) => r.id === draft.id)).toMatchObject({ userId: 'u_anjali', date: DAY, submittedAt: sent.submittedAt });
+    // Her lead is on her board, so he reads it; another designer does not.
+    const hers = sample.members.find((m) => m.tenantId === REFORM && m.userId === 'u_anjali')!;
+    const lead = sample.members.find((m) => m.tenantId === REFORM && m.status === 'active' && m.userId !== 'u_anjali' && m.boardIds.some((x) => hers.boardIds.includes(x)) && viewOf(held(), m.userId, REFORM).scope('time.view') === 'team')!;
+    stop();
+    await enter(lead.userId);
+    expect(tables().workReports.some((r) => r.id === draft.id)).toBe(true);
+    stop();
+    await enter('u_liya');
+    expect(tables().workReports.some((r) => r.id === draft.id)).toBe(false);
+    expect(tables().workReports.every((r) => r.userId === 'u_liya')).toBe(true);
+  });
+
+  it('nobody writes, changes, takes back or removes another person’s report, whatever their browser sends', async () => {
+    const mine = (await stored(db, 'workReports')).find((r) => r.tenantId === REFORM && r.userId === 'u_anjali' && r.submittedAt)!;
+    const rev = async (id: string) => (await db.query<{ rev: number }>(`select rev from app.work_reports where id = $1`, [id])).rows[0]!.rev;
+
+    // The founder holds everything, and still cannot write a report in someone else's name or change theirs.
+    const owner = await enter(OWNER);
+    const forged: Change = { t: 'workReports', op: 'put', tenant: REFORM, id: 'wr_forged', data: { id: 'wr_forged', tenantId: REFORM, userId: 'u_anjali', date: '2026-11-22', other: [], remarks: 'Did nothing.', submittedAt: NOW, changedAt: null, createdAt: NOW } };
+    await expect(owner.push([forged])).rejects.toMatchObject({ code: 'forbidden', message: 'A work report is changed only by the person whose day it is.' });
+    await expect(owner.push([{ t: 'workReports', op: 'put', tenant: REFORM, id: mine.id, data: { ...mine, remarks: 'Edited by the boss.' }, rev: await rev(mine.id) }])).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(owner.push([{ t: 'workReports', op: 'del', tenant: REFORM, id: mine.id }])).rejects.toMatchObject({ code: 'forbidden' });
+    // Nor by handing somebody else's report to themselves.
+    await expect(owner.push([{ t: 'workReports', op: 'put', tenant: REFORM, id: mine.id, data: { ...mine, userId: OWNER }, rev: await rev(mine.id) }])).rejects.toMatchObject({ code: 'forbidden' });
+    stop();
+
+    // Its writer cannot un-hand it in, move it to another day or remove it; a second report for the same day is refused too.
+    const hers = await enter('u_anjali');
+    await expect(hers.push([{ t: 'workReports', op: 'put', tenant: REFORM, id: mine.id, data: { ...mine, submittedAt: null }, rev: await rev(mine.id) }])).rejects.toMatchObject({ message: 'A report that was handed in stays handed in.' });
+    await expect(hers.push([{ t: 'workReports', op: 'put', tenant: REFORM, id: mine.id, data: { ...mine, date: '2026-10-01' }, rev: await rev(mine.id) }])).rejects.toMatchObject({ message: 'A report stays with its day.' });
+    await expect(hers.push([{ t: 'workReports', op: 'del', tenant: REFORM, id: mine.id }])).rejects.toMatchObject({ message: 'A report that was handed in is kept.' });
+    await expect(hers.push([{ t: 'workReports', op: 'put', tenant: REFORM, id: 'wr_twice', data: { ...mine, id: 'wr_twice' } }])).rejects.toMatchObject({ code: 'conflict' });
+    expect((await stored(db, 'workReports')).find((r) => r.id === mine.id)).toEqual(mine);
+    expect((await stored(db, 'workReports')).some((r) => r.id === 'wr_forged' || r.id === 'wr_twice')).toBe(false);
+  });
+
+  it('a person keeps their own time and report when their role is told it sees no logged time', async () => {
+    await enter(OWNER);
+    await setPersonAccess('u_liya', { custom: { 'time.view': 'none' } });
+    stop();
+    await enter('u_liya');
+    const all = await stored(db, 'timeLogs');
+    const hers = all.filter((l) => l.tenantId === REFORM && l.userId === 'u_liya');
+    expect(hers.length).toBeGreaterThan(0);
+    expect(tables().timeLogs.map((l) => l.id).sort()).toEqual(hers.map((l) => l.id).sort());
+    expect(tables().workReports.length).toBe((await stored(db, 'workReports')).filter((r) => r.userId === 'u_liya').length);
+    // The database and the app's own rule still agree for her.
+    const want = viewOf({ ...held(), members: await stored(db, 'members'), timeLogs: all, workReports: await stored(db, 'workReports') }, 'u_liya', REFORM);
+    const got = viewOf(tables(), 'u_liya', REFORM);
+    expect(plain(got.timeLogs)).toEqual(plain(want.timeLogs));
+    expect(plain(got.workReports)).toEqual(plain(want.workReports));
+    await enter(OWNER);
+    await setPersonAccess('u_liya', { custom: {} });
   });
 });

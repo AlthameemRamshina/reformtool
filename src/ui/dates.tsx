@@ -409,6 +409,8 @@ export const PRESET_LABEL: Record<RangePreset, string> = {
   last_month: 'Last month',
   next_month: 'Next month',
   last_30: 'Last 30 days',
+  last_3_months: 'Last 3 months',
+  last_6_months: 'Last 6 months',
   this_year: 'This year',
 };
 

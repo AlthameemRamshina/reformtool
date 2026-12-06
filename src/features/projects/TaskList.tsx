@@ -9,7 +9,7 @@ import { useAct, useView, type View } from '@/data';
 import { assignTask, cancelTasks, moveTasks } from '@/data/actions';
 import { canAssignTask, canEditTask } from '@/domain/access';
 import { isOpen, type Outcome } from '@/domain/months';
-import type { ID, MonthKey } from '@/domain/types';
+import type { ID, MonthKey, Task } from '@/domain/types';
 import { fmtDate, fmtDayMonth, fmtMonth, monthName, plural } from '@/lib/dates';
 import { toCSV } from '@/lib/util';
 import { useOpenTask } from '@/shell/drawers';
@@ -50,6 +50,12 @@ export function csvOf(v: View, data: MonthRows): string {
     Source: ORIGIN_LABEL[r.task.origin],
   }));
   return toCSV(rows, ['Task', 'Client', 'Board', 'Type', 'Stage', 'Whose turn', 'Due', 'Work month', 'List', 'Outcome', 'During this month', 'Source']);
+}
+
+/** "with Vipin, Hathim": the people helping on a task, other than whoever has it now. Nothing when nobody helps. */
+function helpedBy(v: View, t: Task, holderId: ID | undefined): string | undefined {
+  const names = t.helperIds.filter((id) => id !== holderId && v.person(id)).map((id) => v.name(id));
+  return names.length ? `with ${names.join(', ')}` : undefined;
 }
 
 function StageCell({ row }: { row: TaskRow }) {
@@ -158,7 +164,7 @@ function Section({ title, sub, rows, month, showBoard, carried, selectable, sele
                     <Td>
                       <StageCell row={r} />
                     </Td>
-                    <Td>{isOpen(t) && (r.info.responsible || r.info.unassigned) ? <Who size="sm" name={r.info.responsible?.name} tone={r.info.responsible?.tone} /> : <span className="text-ink3">Nobody’s turn</span>}</Td>
+                    <Td>{isOpen(t) && (r.info.responsible || r.info.unassigned) ? <Who size="sm" name={r.info.responsible?.name} tone={r.info.responsible?.tone} sub={helpedBy(v, t, r.info.responsible?.id)} /> : <span className="text-ink3">Nobody’s turn</span>}</Td>
                     <Td>
                       <span className="flex items-center gap-1.5">
                         <span className="num text-ink2">{t.dueOn.slice(0, 4) === v.today.slice(0, 4) ? fmtDayMonth(t.dueOn) : fmtDate(t.dueOn)}</span>

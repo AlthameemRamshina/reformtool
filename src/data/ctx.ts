@@ -52,6 +52,7 @@ const PREFIX: Record<TenantTable, string> = {
   taskEvents: 'te',
   taskComments: 'tc',
   timeLogs: 'tl',
+  workReports: 'wr',
   approvals: 'ap',
   shoots: 'sho',
   mediaContacts: 'mc',

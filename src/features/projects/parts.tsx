@@ -15,7 +15,7 @@ import type { ID, MonthKey, Stage, StageKind, Task, TaskStep } from '@/domain/ty
 import { addMonths, fmtMonth, fmtMonthShort, monthName } from '@/lib/dates';
 import { cn, sortBy, uniq } from '@/lib/util';
 import { useQuery } from '@/shell/params';
-import { Avatar, BoardChip, Button, Combobox, Dialog, Dot, DueChip, Field, LinkButton, MonthPicker, Pill, SearchInput, Select, Spacer, Switch, Tag, Textarea, Toolbar, linkClass, type ComboOption } from '@/ui';
+import { Avatar, BoardChip, Button, Combobox, Dialog, Dot, DueChip, Field, LinkButton, MonthPicker, Pill, SearchInput, Select, Spacer, Switch, Tag, Textarea, Toolbar, Tooltip, linkClass, type ComboOption } from '@/ui';
 import { boardTabs, FILTER_KEYS, MORE_STATES, monthRows, notCreated, ORIGIN_LABEL, ORIGINS, QUICK_STATES, stageChoices, STATE_LABEL, stateMatches, visibleBoards, type MonthRows, type NotCreatedLine, type TaskQuery, type TaskRow, type TaskState } from './filter';
 
 // ---------------------------------------------------------------- small readings of a task
@@ -111,10 +111,51 @@ export function CardBody({ row, month, place, end }: { row: TaskRow; month: Mont
         ) : null}
         <span className="flex-1" />
         {info.unassigned ? <span className="flex-none font-medium text-action-ink">Unassigned</span> : null}
-        {info.responsible || info.unassigned ? <Avatar size="xs" name={info.responsible?.name ?? null} tone={info.responsible?.tone} title={info.responsible ? `${info.responsible.name}’s turn` : 'Nobody to do it yet'} /> : null}
+        <CardPeople row={row} />
         {end}
       </div>
     </>
+  );
+}
+
+/**
+ * Who is on a card, as initials: whoever has it now, then the people helping. Pointing at them
+ * names everyone, and who else holds a stage of the task. A helper who also has it now is drawn once.
+ */
+export function CardPeople({ row }: { row: TaskRow }) {
+  const v = useView();
+  const { task: t, info } = row;
+  const now = info.responsible;
+  const helpers = uniq(t.helperIds)
+    .filter((id) => id !== now?.id)
+    .map((id) => v.person(id))
+    .filter((p) => p != null);
+  if (!now && !info.unassigned && helpers.length === 0) return null;
+  const others = uniq(t.steps.map((s) => s.userId).filter((id): id is ID => id != null && id !== now?.id && !t.helperIds.includes(id)))
+    .map((id) => v.person(id))
+    .filter((p) => p != null);
+  const names = (list: Array<{ name: string }>) => list.map((p) => p.name).join(', ');
+  const said = [now ? `${now.name} has it now` : info.unassigned ? 'Nobody to do it yet' : '', helpers.length ? `Helping: ${names(helpers)}` : '', others.length ? `Also on it: ${names(others)}` : ''].filter(Boolean);
+  const shown = helpers.slice(0, 3);
+  const more = helpers.length - shown.length;
+  return (
+    <Tooltip
+      label={
+        <span className="flex flex-col gap-0.5">
+          {said.map((line) => (
+            <span key={line}>{line}</span>
+          ))}
+        </span>
+      }
+    >
+      <span tabIndex={0} role="group" aria-label={said.join('. ')} data-people="" className="inline-flex flex-none items-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-focus">
+        {now || info.unassigned ? <Avatar size={22} name={now?.name ?? null} tone={now?.tone} title="" /> : null}
+        {shown.map((p, i) => (
+          <Avatar key={p.id} size={22} name={p.name} tone={p.tone} title="" className={cn('shadow-[0_0_0_1.5px_#fff]', (i > 0 || now || info.unassigned) && '-ml-1')} />
+        ))}
+        {more > 0 ? <span className="num -ml-1 inline-grid h-[22px] min-w-[22px] flex-none place-items-center rounded-full bg-line2 px-1 text-[9px] font-semibold text-ink2 shadow-[0_0_0_1.5px_#fff]">+{more}</span> : null}
+      </span>
+    </Tooltip>
   );
 }
 

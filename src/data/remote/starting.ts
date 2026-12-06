@@ -63,7 +63,7 @@ export function seedStatement(tables: StartingRows['tables']): { query: string; 
 /** The names of the database's tables, for reading them back whole. */
 export const TABLES: Array<{ name: string; table: SyncedTable }> = SYNCED.map((t) => ({ name: sqlName(t), table: t }));
 
-const FIELDS = ['users', 'members', 'roles', 'boards', 'stages', 'services', 'packages', 'shifts', 'holidays', 'companyDays', 'clients', 'retainers', 'planVersions', 'fileLinks', 'tasks', 'ledger', 'taskEvents', 'taskComments', 'timeLogs', 'approvals', 'shoots', 'mediaContacts', 'savedViews', 'notifications', 'audit'] as const;
+const FIELDS = ['users', 'members', 'roles', 'boards', 'stages', 'services', 'packages', 'shifts', 'holidays', 'companyDays', 'clients', 'retainers', 'planVersions', 'fileLinks', 'tasks', 'ledger', 'taskEvents', 'taskComments', 'timeLogs', 'workReports', 'approvals', 'shoots', 'mediaContacts', 'savedViews', 'notifications', 'audit'] as const;
 
 const plain = (rows: unknown): Array<{ id: string }> => (JSON.parse(JSON.stringify(rows)) as Array<{ id: string }>).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 

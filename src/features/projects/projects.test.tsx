@@ -7,7 +7,7 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { View } from '@/data';
-import { archiveBoard, saveBoard } from '@/data/actions';
+import { archiveBoard, saveBoard, setHelpers } from '@/data/actions';
 import { runJobs } from '@/data/jobs';
 import { buildReform } from '@/data/reform';
 import { initStore } from '@/data/store';
@@ -16,6 +16,7 @@ import { isWorkingDay, planFor } from '@/domain/plans';
 import { isUnassigned, nextStage, stepAt } from '@/domain/tasks';
 import type { StageKind, Task } from '@/domain/types';
 import { addDays, dateOfTs, eachDay, fmtLong, monthEnd, monthKey, monthStart } from '@/lib/dates';
+import { initials } from '@/lib/util';
 import { closeApp, currentView, freshData, installDom, NOW, openApp, SEED, signInAs, tables, TODAY, type OpenApp } from '@/test/app';
 import { agencyMonth } from '@/data/select';
 import { boardCards, counters, emptyWords, KIND_NAME, KIND_ORDER, monthRows, notCreated, parseQuery, QUICK_STATES, SOON_DAYS, stageChoices, STATE_LABEL, visibleBoards } from './filter';
@@ -782,6 +783,34 @@ describe('adding a task', () => {
 });
 
 describe('the board', () => {
+  it('a card shows whoever has the task and the people helping as initials, and names them all when pointed at', async () => {
+    signInAs(FOUNDER);
+    const v = currentView();
+    const stage = v.stagesOf('b_posters').find((s) => s.kind === 'active')!;
+    const task = v.tasks.find((t) => t.boardId === 'b_posters' && t.stageId === stage.id && t.workMonth === '2026-12' && open(t) && !!stepAt(t, stage.id)?.userId && t.helperIds.length === 0)!;
+    const holder = stepAt(task, stage.id)!.userId!;
+    const [one, two] = v.activeMembers.filter((m) => m.userId !== holder && !task.steps.some((s) => s.userId === m.userId)).map((m) => m.userId);
+    await setHelpers(task.id, [one!, two!]);
+    const name = (id: string) => currentView().name(id);
+
+    const { user } = await openApp('/projects/board/posters');
+    await waitFor(() => expect(card(task.id)).toBeTruthy(), LONG);
+    const people = card(task.id)!.querySelector<HTMLElement>('[data-people]')!;
+    // Whoever has it first, then each helper: one letter for one name, two for a first and last name.
+    expect(people.textContent).toBe([holder, one!, two!].map((id) => initials(name(id))).join(''));
+    // The people on its other stages (a reviewer, the client's contact) are named after them, and not drawn.
+    const others = [...new Set(task.steps.map((s) => s.userId).filter((id): id is string => !!id && id !== holder))].map(name);
+    expect(people).toHaveAccessibleName(`${name(holder)} has it now. Helping: ${name(one!)}, ${name(two!)}${others.length ? `. Also on it: ${others.join(', ')}` : ''}`);
+    await user.hover(people);
+    const tip = await screen.findByRole('tooltip', {}, LONG);
+    expect(tip).toHaveTextContent(`${name(holder)} has it now`);
+    expect(tip).toHaveTextContent(`Helping: ${name(one!)}, ${name(two!)}`);
+
+    // A card with nobody helping still shows whose turn it is, and nothing else.
+    const alone = currentView().tasks.find((t) => t.boardId === 'b_posters' && t.stageId === stage.id && t.workMonth === '2026-12' && open(t) && !!stepAt(t, stage.id)?.userId && t.helperIds.length === 0 && t.id !== task.id);
+    if (alone) expect(card(alone.id)!.querySelector('[data-people]')!.textContent).toBe(initials(name(stepAt(alone, stage.id)!.userId!)));
+  });
+
   it('lists the cards of the month by stage, flags what was carried in, and reads the same as a list', async () => {
     const { user, url } = await openApp('/projects/board/posters', FOUNDER);
     const v = currentView();

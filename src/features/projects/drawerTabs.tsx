@@ -7,7 +7,7 @@ import { useMemo, useState } from 'react';
 import { Copy, ExternalLink, Send, Trash2 } from 'lucide-react';
 import { isRemote, useAct, useNow, useView } from '@/data';
 import { addFileLink, addTaskComment, deleteTaskComment, deleteTime, logTime, recordApproval, removeFileLink, sendForApproval } from '@/data/actions';
-import { canEditClient, canEditTask, canSeeTime } from '@/domain/access';
+import { canEditClient, canEditTask, canSeeTime, mayLogTime } from '@/domain/access';
 import type { FileLink, ISODate, Task, TaskEvent } from '@/domain/types';
 import { fmtDate, fmtDayMonth, fmtDuration, fmtRelative, plural } from '@/lib/dates';
 import { sortBy } from '@/lib/util';
@@ -80,7 +80,7 @@ export function CommentsTab({ task }: { task: Task }) {
 /** May this person log time on the task: the same rule the action applies. */
 export function canLogTime(v: ReturnType<typeof useView>, task: Task): boolean {
   if (task.cancelledAt) return false;
-  return canEditTask(v.access, task) || task.steps.some((s) => s.userId === v.me) || task.helperIds.includes(v.me);
+  return mayLogTime(v.access, task);
 }
 
 export function TimeTab({ task }: { task: Task }) {

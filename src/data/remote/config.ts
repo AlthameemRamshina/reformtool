@@ -22,7 +22,7 @@ export function setRemoteForTests(on: boolean): void {
 }
 
 /** The pages that work from the database today. Everything under one of these opens; nothing else does. */
-const LIVE = ['/projects', '/clients', '/settings/workspace', '/settings/people', '/settings/roles', '/settings/boards', '/settings/audit'];
+const LIVE = ['/dashboard/work', '/projects', '/clients', '/settings/workspace', '/settings/people', '/settings/roles', '/settings/boards', '/settings/audit'];
 /** Parts of a live area that are not in the database themselves: money, and the clients' own approval links. */
 const NOT_YET = ['/clients/invoices', '/clients/receipts', '/clients/approvals'];
 

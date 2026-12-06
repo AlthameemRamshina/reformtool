@@ -239,6 +239,8 @@ describe('ranges', () => {
       last_month: ['2026-11-01', '2026-11-30'],
       next_month: ['2027-01-01', '2027-01-31'],
       last_30: ['2026-11-03', '2026-12-02'],
+      last_3_months: ['2026-09-03', '2026-12-02'],
+      last_6_months: ['2026-06-03', '2026-12-02'],
       this_year: ['2026-01-01', '2026-12-31'],
     };
     for (const [preset, [from, to]] of Object.entries(want) as Array<[RangePreset, [string, string]]>) {

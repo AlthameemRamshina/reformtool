@@ -1,6 +1,7 @@
 export * from './clients';
 export * from './leads';
 export * from './tasks';
+export * from './reports';
 export * from './production';
 export * from './hr';
 export * from './access';

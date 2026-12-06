@@ -187,17 +187,21 @@ describe('what the database-backed build shows', () => {
     expect(visibleNav(v).map((x) => x.key)).toEqual(['dashboard', 'leads', 'projects', 'clients', 'hr', 'settings']);
     setRemoteForTests(true);
     const nav = visibleNav(v);
-    expect(nav.map((x) => x.key)).toEqual(['projects', 'clients', 'settings']);
+    expect(nav.map((x) => x.key)).toEqual(['dashboard', 'projects', 'clients', 'settings']);
+    // One dashboard is live: Work, which reads only tasks, clients and plans.
+    expect(nav.find((x) => x.key === 'dashboard')!.items.map((i) => i.to)).toEqual(['/dashboard/work']);
+    // Everyone's daily report is a Projects page.
+    expect(nav.find((x) => x.key === 'projects')!.items.map((i) => i.to)).toContain('/projects/reports');
     // Of the clients' pages: the list and the plans. Approvals, invoices and receipts wait for their tables.
     expect(nav.find((x) => x.key === 'clients')!.items.map((i) => i.to)).toEqual(['/clients', '/clients/plans']);
     expect(nav.find((x) => x.key === 'settings')!.items.map((i) => i.to)).toEqual(['/settings/workspace', '/settings/people', '/settings/roles', '/settings/boards', '/settings/audit']);
-    // No dashboard to land on yet, and nothing in the founder's own hands: the boards are home.
-    expect(homeFor(v)).toBe(v.tasks.some((t) => !t.completedAt && !t.cancelledAt && responsibleId(t, v.kindOf(t.stageId)) === v.me) ? '/projects/my-work' : '/projects');
+    // The founder lands on the one dashboard there is.
+    expect(homeFor(v)).toBe('/dashboard/work');
     for (const path of ['/leads', '/clients/invoices', '/clients/invoices/new', '/clients/receipts', '/clients/approvals', '/hr/people', '/dashboard', '/settings/catalogue', '/settings/hr']) {
       expect(isLive(path), path).toBe(false);
       expect(canOpen(v, path), path).toBe(false);
     }
-    for (const path of ['/', '/projects', '/projects/board/posters', '/projects/calendar', '/clients', '/clients/c_01', '/clients/plans', '/settings/boards']) expect(canOpen(v, path), path).toBe(true);
+    for (const path of ['/', '/dashboard/work', '/projects', '/projects/reports', '/projects/board/posters', '/projects/calendar', '/clients', '/clients/c_01', '/clients/plans', '/settings/boards']) expect(canOpen(v, path), path).toBe(true);
   });
 
   it('still keeps a person out of a live page their role does not open', async () => {

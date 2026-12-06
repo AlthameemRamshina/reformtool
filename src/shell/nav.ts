@@ -59,6 +59,11 @@ const count = {
   expenses: (v: View) => (v.can('expenses.approve') ? some(v.expenses.filter((e) => e.status === 'submitted' && e.submittedBy !== v.me).length, true) : null),
 };
 
+/** The Work dashboard is for whoever looks after other people's work: any of the three dashboards about work opens it. */
+export function seesWorkDashboard(v: View): boolean {
+  return v.can('tasks.view') && (v.can('dash.overview') || v.can('dash.delivery') || v.can('dash.team'));
+}
+
 export const NAV: NavSection[] = [
   {
     key: 'dashboard',
@@ -71,6 +76,8 @@ export const NAV: NavSection[] = [
       { to: '/dashboard/team', label: 'Team', show: (v) => v.can('dash.team') },
       { to: '/dashboard/attendance', label: 'Attendance', show: (v) => v.can('dash.attendance') },
       { to: '/dashboard/clients', label: 'Client health', show: (v) => v.can('dash.clients') },
+      // Listed last so nobody's home page moves; it is the one dashboard that needs only tasks, clients and plans.
+      { to: '/dashboard/work', label: 'Work', show: seesWorkDashboard },
     ],
   },
   {
@@ -90,6 +97,8 @@ export const NAV: NavSection[] = [
     icon: KanbanSquare,
     items: (v) => [
       { to: '/projects/my-work', label: 'My work', show: (x) => x.can('tasks.view'), count: count.myWork },
+      // Everyone writes a report of their day, whether or not their work is on a board.
+      { to: '/projects/reports', label: 'Work reports', show: always },
       { to: '/projects', label: 'All boards', end: true, show: (x) => x.can('tasks.view'), count: count.openTasks },
       { to: '/projects/calendar', label: 'Calendar', show: (x) => x.can('tasks.view') },
       { to: '/projects/pr', label: 'PR tracker', show: (x) => x.can('pr.view') },

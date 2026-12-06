@@ -1,6 +1,8 @@
 /**
  * Dashboards. Six pages, each behind its own permission (`dash.overview`, `dash.sales`,
- * `dash.delivery`, `dash.team`, `dash.attendance`, `dash.clients`); the shell refuses a
+ * `dash.delivery`, `dash.team`, `dash.attendance`, `dash.clients`), and Work, which any of the
+ * three about work opens (`seesWorkDashboard`) and which is the one the database-backed app
+ * has: it reads only tasks, clients and plans. The shell refuses a
  * path the role does not open, and each page checks again. Every figure is counted from
  * the View with the shared functions, so it matches the list it links to.
  */
@@ -14,6 +16,7 @@ import Delivery from './Delivery';
 import Overview from './Overview';
 import Sales from './Sales';
 import Team from './Team';
+import Work from './Work';
 
 function NoSuchDashboard() {
   const v = useView();
@@ -42,6 +45,7 @@ export default function Dashboard() {
       <Route path="team" element={<Team />} />
       <Route path="attendance" element={<Attendance />} />
       <Route path="clients" element={<ClientHealth />} />
+      <Route path="work" element={<Work />} />
       <Route path="*" element={<NoSuchDashboard />} />
     </Routes>
   );

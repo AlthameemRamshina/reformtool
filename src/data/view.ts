@@ -12,13 +12,13 @@
  * without them: the directory (names, job titles, boards) and the configuration (boards,
  * stages, lists). Everything else is filtered.
  */
-import { buildAccess, canDecideLeave, canSeeAttendance, canSeeClient, canSeeExpense, canSeeInvoice, canSeeLead, canSeeLeave, canSeeQuote, canSeeRecord, canSeeTask, canSeeTime, type AccessCtx } from '@/domain/access';
+import { buildAccess, canDecideLeave, canSeeAttendance, canSeeClient, canSeeExpense, canSeeInvoice, canSeeLead, canSeeLeave, canSeeQuote, canSeeRecord, canSeeReports, canSeeTask, canSeeTime, type AccessCtx } from '@/domain/access';
 import { birthdayOf } from '@/domain/calendar';
 import type { CapacityCtx } from '@/domain/capacity';
 import { leaveMap } from '@/domain/leave';
 import { can, scopeOf, type PermissionKey, type Scope } from '@/domain/permissions';
 import { isWorkingDay, type WorkCalendar } from '@/domain/plans';
-import type { Allocation, Approval, Attendance, AuditEntry, Board, Candidate, Client, ClientNote, CompanyDay, Expense, ExpenseCategory, FileLink, FollowUp, Holiday, ID, Industry, Invoice, ISODate, Lead, LeadEvent, LeadSource, LeadStage, LeaveAdjustment, LeaveRequest, LeaveType, LostReason, MediaContact, Member, MonthKey, Notification, Opening, Package, PlanVersion, Quotation, Receipt, Retainer, Role, SavedView, Service, Session, Shift, Shoot, Stage, StageKind, Tables, Task, TaskComment, TaskEvent, Tenant, TimeLog, Tone, User } from '@/domain/types';
+import type { Allocation, Approval, Attendance, AuditEntry, Board, Candidate, Client, ClientNote, CompanyDay, Expense, ExpenseCategory, FileLink, FollowUp, Holiday, ID, Industry, Invoice, ISODate, Lead, LeadEvent, LeadSource, LeadStage, LeaveAdjustment, LeaveRequest, LeaveType, LostReason, MediaContact, Member, MonthKey, Notification, Opening, Package, PlanVersion, Quotation, Receipt, Retainer, Role, SavedView, Service, Session, Shift, Shoot, Stage, StageKind, Tables, Task, TaskComment, TaskEvent, Tenant, TimeLog, Tone, User, WorkReport } from '@/domain/types';
 import { eachDay, monthKey } from '@/lib/dates';
 import { indexBy } from '@/lib/util';
 import { calendarOf, defaultShift, shiftFor, stageIndex } from './derive';
@@ -98,7 +98,14 @@ export interface View {
   ledger: Task[];
   taskEvents: TaskEvent[];
   taskComments: TaskComment[];
+  /**
+   * Time logged on tasks. A person's own entries are always here. So is the whole day of anyone
+   * whose work reports the viewer may read, which can include time on a task the viewer cannot
+   * open: such an entry's task is not in `tasks`, and a screen says so without naming it.
+   */
   timeLogs: TimeLog[];
+  /** Daily work reports: the viewer's own, drafts included, and the handed-in ones of the people they may read (`canSeeReports`). */
+  workReports: WorkReport[];
   approvals: Approval[];
   shoots: Shoot[];
   mediaContacts: MediaContact[];
@@ -237,10 +244,22 @@ export function buildView(tables: Tables, session: Session, today: ISODate, vers
   const ledger = allTasks.filter((t) => t.clientId != null && clientIds.has(t.clientId)).map((t) => taskById.get(t.id) ?? countOnly(t));
   const taskEvents = mine(tables.taskEvents, tid).filter((e) => taskById.has(e.taskId));
   const taskComments = mine(tables.taskComments, tid).filter((c) => taskById.has(c.taskId));
+  // Whose daily reports the viewer reads. A report is read whole, so that person's time comes with it.
+  const readable = new Map<ID, boolean>();
+  const readsReportsOf = (userId: ID): boolean => {
+    let ok = readable.get(userId);
+    if (ok == null) {
+      const m = allMembers.find((x) => x.userId === userId);
+      readable.set(userId, (ok = m != null && canSeeReports(access, m)));
+    }
+    return ok;
+  };
   const timeLogs = mine(tables.timeLogs, tid).filter((l) => {
     const t = taskById.get(l.taskId) ?? null;
-    return (t != null || l.userId === me) && canSeeTime(access, l.userId, t);
+    if ((t != null || l.userId === me) && canSeeTime(access, l.userId, t)) return true;
+    return readsReportsOf(l.userId);
   });
+  const workReports = mine(tables.workReports, tid).filter((r) => r.userId === me || (r.submittedAt != null && readsReportsOf(r.userId)));
   const approvals = mine(tables.approvals, tid).filter((a) => taskById.has(a.taskId));
   const fileLinks = mine(tables.fileLinks, tid).filter((f) => (f.taskId != null && taskById.has(f.taskId)) || (f.clientId != null && clientIds.has(f.clientId)));
   const shoots = mine(tables.shoots, tid).filter((s) => has('shoots.view') || s.crewIds.includes(me));
@@ -362,6 +381,7 @@ export function buildView(tables: Tables, session: Session, today: ISODate, vers
     taskEvents,
     taskComments,
     timeLogs,
+    workReports,
     approvals,
     shoots,
     mediaContacts,

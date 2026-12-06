@@ -264,6 +264,34 @@ Rules the actions enforce, whatever a screen offers:
   to. Company days (`companyDays`, the company's birthday and its other dates) are changed
   with `settings.hr`, like holidays, and never change a working day. The yearly arithmetic
   (29 February, how many years) is in `domain/calendar.ts`.
+- **A work report is a day's time logs, plus what only a report has.** `WorkReport` (one per
+  person and day) holds what was on no task (`other`), the remarks, and when it was handed in.
+  The time on tasks is not copied into it: it is that person's `TimeLog`s for the day, the same
+  entries a task's Time tab shows, so a task's hours and a report cannot disagree. `saveReport`
+  writes both in one commit; `domain/reports.ts` adds a day up (`reportDay`, `reportDays`) and
+  gathers days by week and month (`reportPeriods`). Everyone but the owner writes one
+  (`filesReports` in `features/reports/lib.ts`); nobody writes or changes another person's, the
+  owner included. A report that was handed in stays handed in; a later change to it, or to the
+  day's time from a task, sets `changedAt`. A draft is its writer's alone.
+- **Who reads whose reports is `time.view`** ("See logged time and work reports";
+  `canSeeReports` in `access.ts`): one's own always; everyone's with the whole of it; at "team"
+  the people who report to you or sit on one of your boards. A report is read whole, so the
+  View hands over all the time of a person whose reports you read, also where it went on a
+  task you cannot open: the entry is in `v.timeLogs`, the task is not in `v.tasks`, and a
+  screen says "A task you cannot open" (`taskWords`). A person's own time is always theirs to
+  see, whatever their role says. On the team list a day is "not handed in" when it has time or
+  a draft and no report, or when the person was at work and has nothing at all (`expectedOn`);
+  days are owed only from the first day anyone handed a report in.
+- **A card shows who is on it.** `CardPeople` (`features/projects/parts.tsx`) draws whoever has
+  the task now and then its helpers as initials (one letter for one name, two for a first and
+  last name), and names them, and whoever holds its other stages, when pointed at. The list
+  view says "with …" under the person.
+- **The Work dashboard counts from the task lists' own readings.** `workDash` in
+  `features/dashboard/workCalc.ts`: each open task is in one stage kind and on one row, the row
+  of whoever's turn it is (`holderOf`; scheduled and finished work goes to whoever made it),
+  by person and by role; overdue, due soon and unowned are the lists' `late`, `soon` and
+  `unassigned`; each client's month is `agencyMonth`'s book. It opens for anyone holding one of
+  the three dashboards about work (`seesWorkDashboard` in `shell/nav.ts`).
 - **A retainer with no fee bills nothing.** `periodsDue` in `domain/billing.ts` returns no
   period for an amount of 0, so neither the billing job nor "Retainer invoices to draft"
   makes a ₹0 invoice. The screens say "Fee not set".
@@ -315,9 +343,9 @@ Rules the actions enforce, whatever a screen offers:
 
 | Area | Routes |
 |---|---|
-| Dashboard | `/dashboard`, `/dashboard/sales`, `/dashboard/delivery`, `/dashboard/team`, `/dashboard/attendance`, `/dashboard/clients` |
+| Dashboard | `/dashboard`, `/dashboard/sales`, `/dashboard/delivery`, `/dashboard/team`, `/dashboard/attendance`, `/dashboard/clients`, `/dashboard/work` |
 | Leads | `/leads`, `/leads/pipeline`, `/leads/follow-ups`, `/leads/quotations`, `/leads/quotations/:id` |
-| Projects | `/projects`, `/projects/board/:slug`, `/projects/my-work`, `/projects/calendar`, `/projects/pr`, `/projects/shoots` |
+| Projects | `/projects`, `/projects/board/:slug`, `/projects/my-work`, `/projects/reports`, `/projects/calendar`, `/projects/pr`, `/projects/shoots` |
 | Clients | `/clients`, `/clients/:id`, `/clients/plans`, `/clients/approvals`, `/clients/invoices`, `/clients/invoices/:id`, `/clients/receipts` |
 | HR | `/hr/people`, `/hr/people/:userId`, `/hr/attendance`, `/hr/leave`, `/hr/calendar`, `/hr/holidays`, `/hr/hiring`, `/hr/expenses` |
 | Settings | `/settings/workspace`, `/settings/people`, `/settings/roles`, `/settings/boards`, `/settings/catalogue`, `/settings/leads`, `/settings/hr`, `/settings/audit` |
@@ -350,6 +378,7 @@ renders its own nested `<Routes>`, relative to where it is mounted.
 | `/leads/quotations/*`, `/q/:token` | `features/billing/Quotes`, `features/billing/PublicQuote` |
 | `/projects`, `/projects/board/:slug`, `/projects/calendar` | `features/projects` |
 | `/projects/my-work` | `features/work/MyWork` |
+| `/projects/reports` | `features/reports` (the day's report, my reports, team reports) |
 | `/projects/pr`, `/projects/shoots` | `features/desk/PrTracker`, `features/desk/Shoots` |
 | `/clients`, `/clients/:id`, `/clients/plans`, `/clients/approvals`, `/a/:token` | `features/clients`, `features/clients/PublicApproval` |
 | `/clients/invoices/*`, `/clients/receipts/*` | `features/billing/Invoices`, `features/billing/Receipts` |
@@ -409,6 +438,8 @@ exact input types.
   `restoreTask` `addTaskComment` `deleteTaskComment` `logTime` `deleteTime` · approvals
   `sendForApproval` `recordApproval` · public `approvalByToken` `openApprovalLink`
   `decideApprovalByToken`
+- **reports.ts** — `saveReport(date, { lines, other, remarks }, { submit })`: a day's work report, as a
+  draft or handed in. The lines are the whole of the day's time on tasks
 - **production.ts** — `saveShoot` `setShootStatus` `saveMediaContact` `archiveMediaContact`
 - **hr.ts** — attendance `checkIn` `checkOut` `regulariseAttendance` `removeAttendance` ·
   leave `requestLeave` `decideLeave` `cancelLeave` `adjustLeave` `removeLeaveAdjustment` ·
@@ -467,12 +498,17 @@ Mahmood, 19 people, 9 clients and their plans, the month's tasks, 13 favourite v
 each person has a sign-in. The other areas (leads, invoices and receipts, the clients' own
 approval links, a client's notes, HR, dashboards) are not in the database yet; in the
 database-backed build they are left out of the navigation and a link to one says "not
-switched on yet".
+switched on yet". Live since 7 December 2026: the daily work reports (migration
+`20261206010000_work_reports.sql`, applied that day before the code was pushed, since the app
+saves reports to a table the database must already have) and the Work dashboard, which needed
+no migration. A later migration goes out the same way: `scripts/with-env.sh supabase db push`
+first, then the push.
 
 **Two builds, one codebase.** `isRemote()` (`data/remote/config.ts`) is true only in a build
 made with `VITE_BACKEND=supabase` (`npm run build:live`). `isLive(path)` says whether a page
-works from the database: `/projects/**`, `/clients/**` except its invoices, receipts and
-approvals, and Settings' workspace, people, roles, boards and audit pages. A page that is
+works from the database: `/dashboard/work`, `/projects/**` (work reports included),
+`/clients/**` except its invoices, receipts and approvals, and Settings' workspace, people,
+roles, boards and audit pages. A page that is
 live can still hold a part that is not (a client's Notes and Billing tabs, the billing
 fields of the client form): those ask `isLive('/clients/invoices')` and stay away. `visibleNav`, `canOpen`, the settings list and the search all ask it. The demo
 tools, "view as", the moved clock, the check-in button and the public links' pages belong to
@@ -520,6 +556,13 @@ commit is sent on.
   sent. A refusal comes back as the sentence for the person with its kind
   (`forbidden | conflict | validation | not_found`), and becomes the same `RepoError` the
   actions throw.
+- `…_work_reports.sql` adds the daily work reports: the `work_reports` table (one report per
+  person and day, by a unique index), `app.reads_reports_of` and `app.see_report` (the twins of
+  `canSeeReports` and the View's rule), `app.see_time` again (a person's own time is always
+  theirs, and the whole day of anyone whose reports the caller reads comes with it), and
+  `app.may_write` again with the rule for a report: only its writer, it stays with its day, and
+  once handed in it is neither taken back nor removed. A migration that changes `may_write`
+  restates the whole function.
 - `data/remote/sync.ts` is the link. `start(transport)` loads the person's rows into the
   store; from then on each commit's added, changed and removed rows go to `push` in order,
   one at a time. The screen changes at once and `act()` waits for the database, so "Saved"
@@ -568,8 +611,8 @@ scripts/with-env.sh node scripts/workspace.mjs check       # the rules, tested o
 anyone who lacks one. Sign-ins are made with no password: the owner sets each person's from
 Settings → People (Manage, then Set password), which also makes the sign-in of someone added
 since; `password` here does the same from a terminal.
-The emails are the placeholders `<name>@reformmedia.example` until the real ones are known;
-`email` swaps one in. `check` signs in as every person (through the project's admin key, with
+The emails are `<name>@reformmedia.co`, set by the founder on 6 December 2026 (before that,
+placeholders at `reformmedia.example`); `email` changes one person's. `check` signs in as every person (through the project's admin key, with
 no password), compares what the database hands each of them with what the app's own rules
 would show (`compare` in `data/remote/starting.ts`), tries the writes that must be refused,
 saves one comment and removes it, and checks the sign-in functions without setting anyone's
@@ -583,7 +626,8 @@ applied and the two things Supabase provides stood in for (the roles and `auth.u
 through the API does. `data/remote/sync.test.ts` proves that every sample person in both
 tenants is handed exactly the View the in-browser store builds for them, and that the walls
 hold, and walks a new client from its work period and deliverables to the month's tasks on
-their boards; `signins.test.ts` covers the owner's sign-in functions with real password
+their boards; and writes a day's report, reads it as its writer, the owner, a lead and a stranger, and tries
+every forged change to one; `signins.test.ts` covers the owner's sign-in functions with real password
 hashing; `live.test.ts` covers arriving, sign-in, sign-out, the monthly run and the navigation;
 `starting.test.ts` loads Reform's real rows the way `seed` does; `supabase.test.ts` runs the
 real Supabase library against a stood-in network; `shell/signin-live.test.tsx` walks the

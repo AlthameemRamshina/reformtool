@@ -184,13 +184,32 @@ export function canSeeWorkload(ctx: AccessCtx, m: Member): boolean {
   if (m.userId === ctx.me) return true;
   return lv === 'team' && (ctx.reports.has(m.userId) || m.boardIds.some((b) => ctx.myBoards.has(b)));
 }
+/** Time goes on a task from someone who works it, owns one of its stages or helps on it. */
+export function mayLogTime(ctx: AccessCtx, t: Task): boolean {
+  return canEditTask(ctx, t) || t.steps.some((s) => s.userId === ctx.me) || t.helperIds.includes(ctx.me);
+}
+
+/** A person's own time is always theirs to see: it is what their day's report is made of. */
 export function canSeeTime(ctx: AccessCtx, userId: ID, task: Task | null): boolean {
+  if (userId === ctx.me) return true;
   const lv = level(ctx, 'time.view');
   if (lv === 'all') return true;
   if (lv === 'none') return false;
-  if (userId === ctx.me) return true;
   if (task?.clientId && ctx.managed.has(task.clientId)) return true;
   return lv === 'team' && task != null && ctx.myBoards.has(task.boardId);
+}
+
+/**
+ * Whose daily work reports a person may read: their own always; everyone's with the whole of
+ * `time.view`; and at "team" the people who report to them or sit on one of their boards. A
+ * report is read whole, so the time of a day comes with it (`view.ts`), also where it was
+ * spent on a task the reader cannot open. A draft is its writer's alone: that is the View's rule.
+ */
+export function canSeeReports(ctx: AccessCtx, who: Pick<Member, 'userId' | 'boardIds'>): boolean {
+  if (who.userId === ctx.me) return true;
+  const lv = level(ctx, 'time.view');
+  if (lv === 'all') return true;
+  return lv === 'team' && (ctx.reports.has(who.userId) || who.boardIds.some((b) => ctx.myBoards.has(b)));
 }
 
 // ---------- money

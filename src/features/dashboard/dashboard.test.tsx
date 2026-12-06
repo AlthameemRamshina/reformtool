@@ -459,12 +459,12 @@ describe('who sees what', () => {
   it('shows each person only the dashboards their role opens', async () => {
     await openApp('/dashboard', 'u_aisha');
     await tiles('This period');
-    expect(tabs()).toEqual(['Overview', 'Sales', 'Delivery', 'Team', 'Attendance', 'Client health']);
+    expect(tabs()).toEqual(['Overview', 'Sales', 'Delivery', 'Team', 'Attendance', 'Client health', 'Work']);
     closeApp();
 
     await openApp('/dashboard/delivery', 'u_meera');
     await tiles('December so far');
-    expect(tabs()).toEqual(['Delivery', 'Team']);
+    expect(tabs()).toEqual(['Delivery', 'Team', 'Work']);
     closeApp();
 
     await openApp('/dashboard/clients', 'u_ramesh');

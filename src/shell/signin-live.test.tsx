@@ -121,8 +121,8 @@ describe('the front door of the database-backed app', () => {
     await user.type(screen.getByLabelText('Password'), PASSWORD);
     await user.click(screen.getByRole('button', { name: 'Sign in' }));
 
-    // The sample founder has dashboards on the in-browser build; here they are not live, so the boards are home.
-    await waitFor(() => expect(window.location.pathname).toMatch(/^\/projects/));
+    // Of the sample founder's dashboards one is live here, Work, and it is home.
+    await waitFor(() => expect(window.location.pathname).toBe('/dashboard/work'));
     expect(store.getState().tables.tasks.length).toBeGreaterThan(50);
     const nav = await screen.findByRole('navigation', { name: /main|workspace|sections/i }).catch(() => document.body);
     const side = within(nav as HTMLElement);
@@ -131,7 +131,8 @@ describe('the front door of the database-backed app', () => {
     expect(await side.findByText('Clients')).toBeInTheDocument();
     expect(side.queryByText('Invoices')).not.toBeInTheDocument();
     expect(side.queryByText('HR')).not.toBeInTheDocument();
-    expect(side.queryByText('Dashboard')).not.toBeInTheDocument();
+    expect(await side.findByText('Dashboard')).toBeInTheDocument();
+    expect(side.queryByText('Sales')).not.toBeInTheDocument();
 
     // The account menu: a password to change, no demo tools, and a way out.
     await user.click(screen.getByRole('button', { name: new RegExp(owner().name.split(' ')[0]!) }));

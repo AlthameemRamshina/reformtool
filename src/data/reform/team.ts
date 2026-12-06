@@ -8,7 +8,7 @@
  *
  * Nothing else about these people is known, so nothing else is made up: no phone, address,
  * date of birth, emergency contact, documents, employee code or salary, and no attendance
- * or leave history. The email is at the `.example` domain so each of them can sign in.
+ * or leave history. The email is `<name>@reformmedia.co`, the address the founder gave for everyone on 6 December 2026.
  */
 import { PERMISSIONS, ROLE_TEMPLATES, type PermissionKey, type PermissionMap, type Scope } from '@/domain/permissions';
 import type { Member, Tone } from '@/domain/types';

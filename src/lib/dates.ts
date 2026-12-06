@@ -227,7 +227,7 @@ export interface DateRange {
   to: ISODate;
 }
 
-export type RangePreset = 'today' | 'yesterday' | 'tomorrow' | 'this_week' | 'last_week' | 'this_month' | 'last_month' | 'next_month' | 'last_30' | 'this_year';
+export type RangePreset = 'today' | 'yesterday' | 'tomorrow' | 'this_week' | 'last_week' | 'this_month' | 'last_month' | 'next_month' | 'last_30' | 'last_3_months' | 'last_6_months' | 'this_year';
 
 export function presetRange(preset: RangePreset, today: ISODate): DateRange {
   const m = monthKey(today);
@@ -250,6 +250,11 @@ export function presetRange(preset: RangePreset, today: ISODate): DateRange {
       return { from: monthStart(addMonths(m, 1)), to: monthEnd(addMonths(m, 1)) };
     case 'last_30':
       return { from: addDays(today, -29), to: today };
+    // The three (or six) months that end today: 7 December reaches back to 8 September.
+    case 'last_3_months':
+      return { from: addDays(addMonthsToDate(today, -3), 1), to: today };
+    case 'last_6_months':
+      return { from: addDays(addMonthsToDate(today, -6), 1), to: today };
     case 'this_year':
       return { from: `${today.slice(0, 4)}-01-01`, to: `${today.slice(0, 4)}-12-31` };
   }

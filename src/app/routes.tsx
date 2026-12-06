@@ -20,6 +20,7 @@ const Leads = lazy(() => import('@/features/leads')); //              /leads, /l
 const Quotes = lazy(() => import('@/features/billing/Quotes')); //    /leads/quotations/*
 const Projects = lazy(() => import('@/features/projects')); //        /projects, /projects/board/:slug, /projects/calendar
 const MyWork = lazy(() => import('@/features/work/MyWork')); //      /projects/my-work
+const WorkReports = lazy(() => import('@/features/reports')); //     /projects/reports
 const PrTracker = lazy(() => import('@/features/desk/PrTracker')); // /projects/pr
 const Shoots = lazy(() => import('@/features/desk/Shoots')); //      /projects/shoots
 const Clients = lazy(() => import('@/features/clients')); //          /clients, /clients/:id, /clients/plans, /clients/approvals
@@ -151,6 +152,7 @@ export function AppRoutes() {
         <Route path="leads/quotations/*" element={<Quotes />} />
         <Route path="leads/*" element={<Leads />} />
         <Route path="projects/my-work/*" element={<MyWork />} />
+        <Route path="projects/reports/*" element={<WorkReports />} />
         <Route path="projects/pr/*" element={<PrTracker />} />
         <Route path="projects/shoots/*" element={<Shoots />} />
         <Route path="projects/*" element={<Projects />} />

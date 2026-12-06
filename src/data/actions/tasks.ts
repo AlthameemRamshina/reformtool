@@ -2,7 +2,7 @@
  * Tasks: creating, moving through stages (which hands the work on), assigning, scheduling,
  * dropping, time, and client approvals — including what a client does on a public link.
  */
-import { canAssignTask, canEditTask, canRunApproval, canSeeClient, canSeeTask, moveBlockedBy } from '@/domain/access';
+import { canAssignTask, canEditTask, canRunApproval, canSeeClient, canSeeTask, mayLogTime, moveBlockedBy } from '@/domain/access';
 import { buildSteps, type StepPeople } from '@/domain/plans';
 import { assignStep, moveStage, nextStage, reworkStage, sortStages, stepAt } from '@/domain/tasks';
 import type { Approval, BrandTheme, Currency, FileLink, HHMM, ID, ISODate, MonthKey, Stage, Task, TaskEventKind, TS } from '@/domain/types';
@@ -401,20 +401,29 @@ export const deleteTaskComment = (commentId: ID) =>
 export const logTime = (id: ID, input: { date: ISODate; minutes: number; note?: string }) =>
   act((c: UserCtx) => {
     const task = c.get('tasks', id, 'task');
-    c.check(canEditTask(c.acc, task) || task.steps.some((s) => s.userId === c.me) || task.helperIds.includes(c.me), 'You can log time on tasks you are on.');
+    c.check(mayLogTime(c.acc, task), 'You can log time on tasks you are on.');
     if (!isISODate(input.date)) c.invalid('Choose the day.');
     if (input.date > c.today) c.invalid('Time cannot be logged for a day that has not happened.');
     if (!(input.minutes > 0) || input.minutes > 24 * 60) c.invalid('Enter the time spent, up to 24 hours.');
     const row = c.add('timeLogs', { taskId: id, userId: c.me, date: input.date, minutes: Math.round(input.minutes), note: (input.note ?? '').trim(), at: c.now });
     event(c, id, 'time', `${c.name(c.me)} logged ${Math.round(input.minutes)} min`);
+    dayChanged(c, input.date);
     return row;
   });
+
+/** The person's report for a day, if it was handed in, says that the day's time has changed since. */
+function dayChanged(c: UserCtx, date: ISODate): void {
+  const report = c.all('workReports').find((r) => r.userId === c.me && r.date === date);
+  if (report?.submittedAt) c.set('workReports', report.id, { changedAt: c.now });
+}
 
 export const deleteTime = (logId: ID) =>
   act((c: UserCtx) => {
     const row = c.get('timeLogs', logId, 'time entry');
     c.check(row.userId === c.me || c.scope('time.view') === 'all', 'Only the person who logged it can remove a time entry.');
     c.del('timeLogs', logId);
+    // Somebody else's report is theirs to change: only the writer's own is marked.
+    if (row.userId === c.me) dayChanged(c, row.date);
   });
 
 // ---------------------------------------------------------------- client approval

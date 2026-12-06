@@ -18,6 +18,7 @@ import { emptyTables, Kit } from './kit';
 import { seedLeads } from './leads';
 import { seedMoney } from './money';
 import { seedPeople } from './people';
+import { seedReports } from './reports';
 import { SECOND_TENANT_ID, seedSecond } from './second';
 import { seedWork } from './work';
 
@@ -43,6 +44,7 @@ export function buildSeed(today: ISODate, now: TS): Tables {
   seedPeople(k);
   seedClients(k);
   seedWork(k);
+  seedReports(k);
   seedLeads(k);
   seedMoney(k);
   seedHr(k);

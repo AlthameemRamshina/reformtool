@@ -29,6 +29,7 @@ export const SYNCED = [
   'taskEvents',
   'taskComments',
   'timeLogs',
+  'workReports',
   'approvals',
   'shoots',
   'mediaContacts',

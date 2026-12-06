@@ -136,7 +136,7 @@ export function buildReform(today: ISODate, now: TS): Tables {
   // allowance, which HR then corrects for what was taken before; attendance does not start until `attendanceFrom`.
   const joinedOn = yearStartFor(today, tenant.settings.leaveYearStartMonth);
   [OWNER, ...TEAM].forEach((p) => {
-    T.users.push({ id: uid(p.key), email: `${p.key}@reformmedia.example`, name: p.name, tone: p.tone, createdAt: setUpAt, sample: true });
+    T.users.push({ id: uid(p.key), email: `${p.key}@reformmedia.co`, name: p.name, tone: p.tone, createdAt: setUpAt, sample: true });
     T.members.push({
       id: `m_${p.key}`,
       ...k.r,

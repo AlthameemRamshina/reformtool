@@ -55,7 +55,7 @@ export const PERMISSIONS = {
   'tasks.cancel': { group: 'Projects', label: 'Drop tasks', help: 'Cancel a task with a reason, or bring one back.' },
   'workload.view': { group: 'Projects', label: 'See how booked people are', help: 'Each person’s load against their hours, where the dashboard shows it.', scopes: ['none', 'own', 'team', 'all'], levels: { own: 'Their own days', team: 'The people on their boards', all: 'Everyone' } },
   'workload.balance': { group: 'Projects', label: 'Move other people’s work', help: 'Put a step of someone else’s task on another day, or give it to another person.' },
-  'time.view': { group: 'Projects', label: 'See logged time', help: 'Time logged on tasks, and hours used against hours sold.', scopes: ['none', 'own', 'team', 'all'], levels: { own: 'Their own time, and their clients’ hours', team: 'Their boards’ time', all: 'Everyone’s time' } },
+  'time.view': { group: 'Projects', label: 'See logged time and work reports', help: 'Time logged on tasks, hours used against hours sold, and other people’s daily work reports. Everyone sees their own time and writes their own report whatever this says.', scopes: ['none', 'own', 'team', 'all'], levels: { own: 'Their own time and reports, and their clients’ hours', team: 'Their boards’ time, and the reports of the people on their boards or reporting to them', all: 'Everyone’s time and reports' } },
   'pr.view': { group: 'Projects', label: 'See the PR tracker', help: 'Pitches, publications and the media list.' },
   'pr.edit': { group: 'Projects', label: 'Run the PR tracker', help: 'Record pitches and coverage; keep the media list.' },
   'shoots.view': { group: 'Projects', label: 'See shoots', help: 'The shoot planner.' },
