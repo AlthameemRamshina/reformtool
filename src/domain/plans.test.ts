@@ -5,6 +5,7 @@ import {
   coverage,
   daysToRenewal,
   isWorkingDay,
+  linesIn,
   monthsDue,
   onOrAfter,
   onOrBefore,
@@ -234,6 +235,73 @@ describe('plan versions', () => {
     expect(planFor([v1, once], '2026-12')!.id).toBe('v1');
     // v2 takes over in December as it would have anyway.
     expect(planFor([v1, once, v2], '2026-12')!.id).toBe('v2');
+  });
+});
+
+describe('a deliverable owed one time', () => {
+  const posters = mkLine('L1', { count: 10 });
+  const film = mkLine('L2', { name: 'Brand film', type: 'Film', count: 1, once: true });
+  const nov = mkVersion([posters, film], { id: 'nov', effectiveMonth: '2026-11', createdAt: at('2026-10-28') });
+
+  it('is owed in the month its plan starts and in no month after', () => {
+    expect(linesIn(nov, '2026-11').map((l) => l.key)).toEqual(['L1', 'L2']);
+    expect(linesIn(nov, '2026-12').map((l) => l.key)).toEqual(['L1']);
+    expect(planFor([nov], '2026-11')!.lines.map((l) => l.key)).toEqual(['L1', 'L2']);
+    expect(planFor([nov], '2026-12')!.lines.map((l) => l.key)).toEqual(['L1']);
+    expect(planFor([nov], '2027-06')!.lines.map((l) => l.key)).toEqual(['L1']);
+    // The month after still reads the same version: only its lines are fewer.
+    expect(planFor([nov], '2026-12')!.id).toBe('nov');
+    expect(planFor([nov], '2026-12')!.effectiveMonth).toBe('2026-11');
+  });
+
+  it('leaves the saved version as it was written', () => {
+    planFor([nov], '2026-12');
+    expect(nov.lines.map((l) => l.key)).toEqual(['L1', 'L2']);
+    // A version with nothing one-time in it is handed back as it is, not copied.
+    const plainVersion = mkVersion([posters], { id: 'plain', effectiveMonth: '2026-11' });
+    expect(planFor([plainVersion], '2026-12')).toBe(plainVersion);
+    expect(planFor([nov], '2026-11')).toBe(nov);
+  });
+
+  it('does not come back when a later month is given its own plan', () => {
+    const jan = mkVersion([mkLine('L1', { count: 12 })], { id: 'jan', effectiveMonth: '2027-01', createdAt: at('2026-12-20') });
+    expect(planFor([nov, jan], '2026-12')!.lines.map((l) => l.key)).toEqual(['L1']);
+    expect(planFor([nov, jan], '2027-01')!.lines.map((l) => [l.key, l.count])).toEqual([['L1', 12]]);
+  });
+
+  it('leaves a month of nothing but one-time work followed by months that owe nothing', () => {
+    const only = mkVersion([film], { id: 'only', effectiveMonth: '2026-11' });
+    expect(planFor([only], '2026-11')!.lines).toHaveLength(1);
+    expect(planFor([only], '2026-12')!.lines).toHaveLength(0);
+  });
+
+  it('is owed whole in a month the retainer covers only part of', () => {
+    const half = coverage(mkRetainer({ startOn: '2026-11-16', endOn: '2027-03-31' }), '2026-11', cal);
+    expect(half.fraction).toBeLessThan(1);
+    const three = mkLine('L3', { count: 3, once: true });
+    expect(plannedCount(three, half, true)).toBe(3);
+    expect(plannedCount({ ...three, once: false }, half, true)).toBeLessThan(3);
+    // Nothing is owed for a month the retainer does not reach, one time or not.
+    expect(plannedCount(three, coverage(mkRetainer({ startOn: '2026-12-01', endOn: '2027-03-31' }), '2026-11', cal), true)).toBe(0);
+  });
+
+  it('is created with its month and not with the next', () => {
+    const client = mkClient('c_a', { accountManagerId: 'u_am' });
+    const base = { client, retainer: mkRetainer({ startOn: '2026-10-01', endOn: '2027-03-31' }), existing: [], stagesOf, cal, prorate: true, today: '2026-10-28', now: at('2026-10-28', '09:00'), tz: TZ, actorId: 'u_am' };
+    let n = 0;
+    const newId = () => `one_${++n}`;
+    const first = proposeMonth({ ...base, version: planFor([nov], '2026-11')!, month: '2026-11', newId });
+    expect(first.tasks.filter((t) => t.planLineKey === 'L2')).toHaveLength(1);
+    expect(first.tasks.filter((t) => t.planLineKey === 'L1')).toHaveLength(10);
+    const second = proposeMonth({ ...base, version: planFor([nov], '2026-12')!, month: '2026-12', newId });
+    expect(second.tasks.filter((t) => t.planLineKey === 'L2')).toHaveLength(0);
+    expect(second.tasks.filter((t) => t.planLineKey === 'L1')).toHaveLength(10);
+  });
+
+  it('reads as work inside the month, not as a pace per week', () => {
+    expect(rhythmLabel({ rhythm: { kind: 'weekly' }, count: 8, once: true })).toBe('Through the month');
+    expect(rhythmLabel({ rhythm: { kind: 'weekly' }, count: 1, once: true })).toBe('In the month');
+    expect(rhythmLabel({ rhythm: { kind: 'by_day', day: 20 }, count: 1, once: true })).toBe('By the 20th');
   });
 });
 

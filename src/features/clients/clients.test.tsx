@@ -247,9 +247,11 @@ describe('adding and changing a client', () => {
     expect(retainers[0]).toMatchObject({ startOn: '2026-12-01', endOn: '2027-11-30', amount: 0, status: 'active', cycle: 'monthly' });
 
     // A client with no plan and no work yet: each tab says so in words.
-    const tabs = await screen.findByRole('tablist');
+    const tabs = await screen.findByRole('tablist', { name: 'Test Orchard Foods: sections' });
     expect(screen.getByRole('heading', { name: 'Test Orchard Foods', level: 2 })).toBeInTheDocument();
-    expect(await screen.findByText('No deliverables yet')).toBeInTheDocument();
+    expect(await screen.findByText('No deliverables for December 2026 yet')).toBeInTheDocument();
+    // The plan opens on the month the work starts: this one.
+    expect(within(screen.getByRole('tablist', { name: 'Month being planned' })).getByRole('tab', { name: /^December 2026/ })).toHaveAttribute('aria-selected', 'true');
     await user.click(within(tabs).getByRole('tab', { name: /Deliverables/ }));
     expect(await screen.findByTestId('book-planned')).toHaveTextContent('0');
     await user.click(within(tabs).getByRole('tab', { name: /Retainer/ }));
@@ -262,6 +264,52 @@ describe('adding and changing a client', () => {
     expect(await screen.findByText('No notes yet')).toBeInTheDocument();
     await user.click(within(tabs).getByRole('tab', { name: /Billing/ }));
     expect(await screen.findByText('No invoices for this client yet')).toBeInTheDocument();
+  });
+
+  it('a client who starts next month is planned from next month, and its tasks can be put on the boards ahead', async () => {
+    const { user, url } = await openApp('/clients', SEED.ownerUserId);
+    await clientTable();
+    await user.click(screen.getByRole('button', { name: 'New client' }));
+    const dialog = await screen.findByRole('dialog', { name: 'New client' });
+    await user.type(within(dialog).getByLabelText(/Client name/), 'Test January Mills');
+    const begins = within(dialog).getByRole('radiogroup', { name: 'When the work starts' });
+    expect(within(begins).getByRole('radio', { name: /^This month · December/ })).toBeChecked();
+    expect(within(dialog).getByTestId('client-first-month')).toHaveTextContent('starting with December 2026.');
+    await user.click(within(begins).getByRole('radio', { name: /^Next month · January/ }));
+    expect(within(dialog).getByTestId('client-first-month')).toHaveTextContent('starting with January 2027: nothing is owed in December.');
+    await user.click(within(dialog).getByRole('button', { name: 'Add client' }));
+    await waitFor(() => expect(tables().clients.some((c) => c.name === 'Test January Mills')).toBe(true));
+    const made = tables().clients.find((c) => c.name === 'Test January Mills')!;
+    await waitFor(() => expect(url()).toBe(`/clients/${made.id}?tab=plan`));
+    // A year from the first of next month, and not yet active: nothing is owed before it starts.
+    expect(tables().retainers.filter((r) => r.clientId === made.id)).toMatchObject([{ startOn: '2027-01-01', endOn: '2027-12-31', amount: 0 }]);
+    expect(made.status).toBe('onboarding');
+
+    // The plan opens on January, the first month that owes anything.
+    const strip = await screen.findByRole('tablist', { name: 'Month being planned' });
+    expect(within(strip).getByRole('tab', { name: /^January 2027/ })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByText('No deliverables for January 2027 yet')).toBeInTheDocument();
+    const editor = document.querySelector<HTMLElement>('[aria-label="Plan editor"]')!;
+    await user.click(within(editor).getByRole('button', { name: 'Add deliverable' }));
+    const line = within(editor).getByRole('listitem', { name: 'Line 1' });
+    await user.type(within(line).getByLabelText('Deliverable'), 'Launch posters');
+    expect(screen.getByTestId('plan-later')).toHaveTextContent('Saving changes nothing on the boards yet. 4 tasks are created on 1 Jan 2027');
+    const tasksBefore = tables().tasks.length;
+    await user.click(screen.getByRole('button', { name: 'Save plan' }));
+    expect(await screen.findByTestId('plan-result')).toHaveTextContent('Its tasks are created on 1 Jan 2027; nothing changed in December 2026.');
+    expect(tables().planVersions.filter((p) => p.clientId === made.id)).toMatchObject([{ effectiveMonth: '2027-01', repeats: true }]);
+    expect(tables().tasks).toHaveLength(tasksBefore);
+    expect(clientMonth(currentView(), made.id, '2026-12')!.book.planned).toBe(0);
+    expect(clientMonth(currentView(), made.id, '2027-01')!.book.planned).toBe(4);
+
+    // Planning ahead: January's tasks, on their board and dated in January, before January begins.
+    await user.click(screen.getByRole('button', { name: 'Create January’s tasks now' }));
+    await waitFor(() => expect(tables().tasks).toHaveLength(tasksBefore + 4));
+    const tasks = tables().tasks.filter((t) => t.clientId === made.id);
+    expect(tasks.every((t) => t.workMonth === '2027-01' && t.origin === 'plan' && t.dueOn >= '2027-01-01' && t.dueOn <= '2027-01-31')).toBe(true);
+    expect(new Set(tasks.map((t) => t.boardId)).size).toBe(1);
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Create January’s tasks now' })).not.toBeInTheDocument());
+    expect(clientMonth(currentView(), made.id, '2027-01')!.book.notCreated).toBe(0);
   });
 
   it('keeps a note on the client, written by the person who added it', async () => {

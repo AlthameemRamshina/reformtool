@@ -22,7 +22,7 @@ import { cn, sortBy, uniq } from '@/lib/util';
 import NewTaskDialog from '@/features/projects/NewTaskDialog';
 import { useOpenTask } from '@/shell/drawers';
 import { useQuery } from '@/shell/params';
-import { Banner, BoardChip, Button, Card, CardHeader, DueChip, EmptyState, GroupHeader, Icon, LinkButton, ListRow, MonthPicker, Pill, Progress, StatStrip, Table, TBody, Td, Th, THead, Toolbar, Spacer, Who, buttonClass, linkClass } from '@/ui';
+import { Banner, BoardChip, Button, Card, CardHeader, DueChip, EmptyState, GroupHeader, Icon, LinkButton, ListRow, MonthPicker, Pagination, Pill, Progress, Segmented, StatStrip, Table, TBody, Td, Th, THead, Toolbar, Spacer, usePaged, Who, buttonClass, linkClass } from '@/ui';
 import { coverOf, type Cover } from './month';
 import { BookBar, BookLegend, lineIcon, PacePill } from './parts';
 
@@ -96,20 +96,33 @@ export function MonthGlance({ m, cover, action }: { m: ClientMonth; cover: Cover
 
 // ---------------------------------------------------------------- task rows
 
-function TaskLine({ task, sub, right }: { task: Task; sub?: ReactNode; right?: ReactNode }) {
+/**
+ * A task as a row. In a list of mixed work a finished task is drawn faded and names nobody,
+ * since it is nobody's turn. `finished` is for a list of finished work alone: full ink, and
+ * the person who did it.
+ */
+function TaskLine({ task, sub, right, finished }: { task: Task; sub?: ReactNode; right?: ReactNode; finished?: boolean }) {
   const v = useView();
   const openTask = useOpenTask();
   const info = taskInfo(v, task);
+  const who = finished ? madeBy(v, task) : info.responsible;
   return (
-    <ListRow onClick={() => openTask(task.id)} done={!!task.completedAt} className="gap-3">
+    <ListRow onClick={() => openTask(task.id)} done={!finished && !!task.completedAt} className="gap-3">
       <span className="min-w-0 flex-1">
         <span className={cn('block truncate text-base font-semibold', task.cancelledAt && 'text-ink3 line-through')}>{task.title}</span>
         <span className="block truncate text-xs text-ink3">{sub ?? [info.board?.name, task.type].filter(Boolean).join(' · ')}</span>
       </span>
       {right}
-      {info.responsible ? <Who name={info.responsible.name} tone={info.responsible.tone} size="sm" className="w-[132px] flex-none" /> : !task.completedAt && !task.cancelledAt && info.unassigned ? <span className="w-[132px] flex-none text-sm text-ink3">Nobody has it</span> : <span className="w-[132px] flex-none" />}
+      {who ? <Who name={who.name} tone={who.tone} size="sm" className="w-[132px] flex-none" /> : !task.completedAt && !task.cancelledAt && info.unassigned ? <span className="w-[132px] flex-none text-sm text-ink3">Nobody has it</span> : <span className="w-[132px] flex-none" />}
     </ListRow>
   );
+}
+
+/** Who did the work of a task: whoever had its main stage, or failing that the first person on it. */
+function madeBy(v: View, task: Task) {
+  const main = new Set(v.stagesOf(task.boardId).filter((s) => s.main).map((s) => s.id));
+  const step = task.steps.find((s) => s.userId && main.has(s.stageId)) ?? task.steps.find((s) => s.userId);
+  return v.person(step?.userId ?? null);
 }
 
 function CarriedRow({ c, m }: { c: Carried; m: ClientMonth }) {
@@ -181,6 +194,89 @@ export function NextUp({ client }: { client: Client }) {
 
 const FATE_RANK: Record<Carried['fate'], number> = { still_open: 0, cleared: 1, dropped: 2 };
 
+// ---------------------------------------------------------------- everything done
+
+type DoneFrom = 'all' | 'plan' | 'extra';
+
+/**
+ * Every piece of the month's work that is finished, in one list: what the plan promised and
+ * what was asked for on top of it. The counts are the month's own (`book`, `extrasBook`);
+ * the rows are the finished tasks this person may open.
+ */
+function DoneWork({ m }: { m: ClientMonth }) {
+  const v = useView();
+  const [from, setFrom] = useState<DoneFrom>('all');
+  const done = useMemo(
+    () =>
+      sortBy(
+        m.tasks.filter((t) => t.completedAt && !t.cancelledAt),
+        { by: (t) => t.completedAt ?? '', desc: true },
+      ),
+    [m],
+  );
+  const rows = from === 'all' ? done : done.filter((t) => (t.origin === 'plan') === (from === 'plan'));
+  const pg = usePaged(rows, 10);
+  const plan = m.book.delivered;
+  const extra = m.extrasBook.delivered;
+  const name = monthName(m.month);
+  return (
+    <Card pad={false} aria-label={`Done for ${fmtMonth(m.month)}`}>
+      <CardHeader
+        className="px-[18px] pt-[18px]"
+        title={`Everything done for ${name}`}
+        sub={
+          <span data-testid="done-sum">
+            {plan + extra} done: {plan} from the plan · {plural(extra, 'extra')}
+          </span>
+        }
+        action={
+          <Segmented<DoneFrom>
+            aria-label="Which finished work"
+            size="sm"
+            value={from}
+            onChange={(x) => {
+              setFrom(x);
+              pg.setPage(1);
+            }}
+            options={[
+              { value: 'all', label: 'All done', count: plan + extra },
+              { value: 'plan', label: 'From the plan', count: plan },
+              { value: 'extra', label: 'Extras', count: extra },
+            ]}
+          />
+        }
+      />
+      {rows.length === 0 ? (
+        <div className="px-[18px] pb-4 text-sm text-ink3">{from === 'extra' ? `No extra has been finished for ${name}.` : from === 'plan' ? `Nothing from the plan has been finished for ${name} yet.` : m.phase === 'future' ? `${name} has not begun.` : `Nothing has been finished for ${name} yet.`}</div>
+      ) : (
+        <>
+          <div role="list" aria-label={`Finished work of ${fmtMonth(m.month)}`}>
+            {pg.rows.map((t) => {
+              const info = taskInfo(v, t);
+              return (
+                <div role="listitem" key={t.id} data-origin={t.origin === 'plan' ? 'plan' : 'extra'}>
+                  <TaskLine
+                    finished
+                    task={t}
+                    sub={[info.board?.name, t.type].filter(Boolean).join(' · ')}
+                    right={
+                      <>
+                        {t.origin === 'plan' ? null : <Pill tone="pur">{t.origin === 'extra' ? 'Extra' : 'One-off'}</Pill>}
+                        <OutcomePill task={t} />
+                      </>
+                    }
+                  />
+                </div>
+              );
+            })}
+          </div>
+          <Pagination {...pg.props} noun="tasks" />
+        </>
+      )}
+    </Card>
+  );
+}
+
 // ---------------------------------------------------------------- the tab
 
 export function Deliverables({ client, month }: { client: Client; month: MonthKey }) {
@@ -205,6 +301,8 @@ export function Deliverables({ client, month }: { client: Client; month: MonthKe
   const full = fmtMonth(month);
   const mayCreate = canEditPlan(v.access, client) || v.can('tasks.create');
   const mayPlan = canEditPlan(v.access, client);
+  // A month to come can be put on the boards ahead of its first day, up to two months out.
+  const ahead = m.phase === 'future' && book.notCreated > 0 && mayCreate && month <= addMonths(v.month, 2) && !client.archivedAt;
   const setMonth = (next: MonthKey) => q.set({ month: next === v.month ? null : next });
   const toggle = (key: string) =>
     setOpenLines((cur) => {
@@ -228,6 +326,7 @@ export function Deliverables({ client, month }: { client: Client; month: MonthKe
   const unfinished = m.phase === 'past' ? sortBy(m.tasks.filter((t) => t.origin === 'plan' && outcomeOf(t, v.kindOf, v.tz) !== 'done'), (t) => (t.cancelledAt ? 2 : t.completedAt ? 1 : 0), (t) => t.dueOn) : [];
   const stillOpenOwn = book.open - book.notCreated;
   const extras = sortBy(m.extras, (t) => t.dueOn);
+  const extrasOwed = m.extrasBook.planned - m.extrasBook.dropped;
   const created = proposal?.lines.filter((l) => l.tasks.length > 0) ?? [];
 
   return (
@@ -239,6 +338,11 @@ export function Deliverables({ client, month }: { client: Client; month: MonthKe
         {m.phase === 'current' && book.notCreated > 0 && mayCreate ? (
           <Button variant="dark" size="sm" icon={Sparkles} onClick={create} loading={run.pending}>
             Create this month’s tasks
+          </Button>
+        ) : null}
+        {ahead ? (
+          <Button variant="outline" size="sm" icon={Sparkles} onClick={create} loading={run.pending}>
+            Create {name}’s tasks now
           </Button>
         ) : null}
       </Toolbar>
@@ -288,8 +392,8 @@ export function Deliverables({ client, month }: { client: Client; month: MonthKe
                 ? 'The plan promises them but nobody can pick them up until they are on the boards. Creating them adds only what is missing, so it is safe to run twice.'
                 : 'The plan promises them but they are not on the boards yet. The account manager can create them.'
               : v.tenant.settings.autoCreateMonth
-                ? `They are created on ${fmtDate(monthStart(month))}, from the plan in force that day.`
-                : `Automatic creation is switched off, so someone creates them from here once ${name} begins.`}
+                ? `They are created on ${fmtDate(monthStart(month))}, from the plan in force that day.${ahead ? ' To plan ahead on the boards and the calendar, create them now.' : ''}`
+                : `Automatic creation is switched off, so someone creates them from here${ahead ? ', now or' : ''} once ${name} begins.`}
             {created.length ? (
               <ul className="mt-2 flex flex-col gap-1" aria-label="What would be created">
                 {created.map((l) => {
@@ -318,6 +422,7 @@ export function Deliverables({ client, month }: { client: Client; month: MonthKe
             { label: 'In progress', value: <span data-testid="book-inProgress">{book.inProgress}</span>, sub: m.phase === 'past' ? 'still, today' : 'started, not finished' },
             { label: 'Not started', value: <span data-testid="book-notStarted">{book.notStarted}</span>, sub: book.notCreated ? `${book.notCreated} not created` : m.phase === 'past' ? 'still, today' : 'waiting in the queue' },
             { label: 'Dropped', value: <span data-testid="book-dropped">{book.dropped}</span>, sub: 'no longer owed' },
+            { label: 'Extras done', value: <span data-testid="book-extras">{m.extrasBook.delivered}</span>, sub: extrasOwed ? `of ${extrasOwed} outside the plan` : 'none asked for', tone: m.extrasBook.delivered > 0 ? 'ok' : undefined },
           ]}
         />
         <p className="num px-1 text-xs text-ink3" data-testid="book-sum">
@@ -367,7 +472,7 @@ export function Deliverables({ client, month }: { client: Client; month: MonthKe
                   const owner = l.line ? v.person(l.line.ownerId) : null;
                   const owed = l.book.planned - l.book.dropped;
                   const notes: string[] = [];
-                  if (l.line && l.planned !== l.line.count) notes.push(`of ${l.line.count} a month`);
+                  if (l.line && l.planned !== l.line.count) notes.push(`of ${l.line.count}${l.line.once ? '' : ' a month'}`);
                   if (l.line && l.book.planned > l.planned) notes.push(`plan asks for ${l.planned}`);
                   return (
                     <Fragment key={key}>
@@ -379,7 +484,10 @@ export function Deliverables({ client, month }: { client: Client; month: MonthKe
                               <Icon icon={lineIcon(l.line?.icon)} size={15} />
                             </span>
                             <span className="min-w-0">
-                              <span className="block truncate text-base font-semibold">{l.name}</span>
+                              <span className="flex items-center gap-2">
+                                <span className="truncate text-base font-semibold">{l.name}</span>
+                                {l.line && (l.line.once || m.version?.repeats === false) ? <Pill tone="pur">One time</Pill> : null}
+                              </span>
                               <span className="block truncate text-xs text-ink3">{l.line ? l.line.description || l.line.type : 'Tasks whose line was taken out of the plan'}</span>
                             </span>
                           </button>
@@ -464,6 +572,8 @@ export function Deliverables({ client, month }: { client: Client; month: MonthKe
           {m.phase === 'current' ? <NextUp client={client} /> : null}
         </div>
       </div>
+
+      {m.phase === 'future' && m.tasks.length === 0 ? null : <DoneWork m={m} />}
 
       {unfinished.length || (m.phase === 'past' && book.notCreated > 0) ? (
         <Card pad={false} aria-label={`What ${name} left unfinished`}>

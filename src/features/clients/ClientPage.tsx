@@ -2,7 +2,8 @@
  * /clients/:id — one client: the header that never changes, and a tab named in the URL.
  *
  *   ?tab=overview | deliverables | plan | tasks | files | notes | retainer | billing
- *   ?month=YYYY-MM   the month the Deliverables tab shows (this month when absent)
+ *   ?month=YYYY-MM   the month the Deliverables tab shows (this month when absent) and the Plan tab plans
+ *   ?show= ?from=    the Tasks tab: open, done, dropped or all; from the plan or extras
  */
 import { useState, type ReactNode } from 'react';
 import { Archive, ArchiveRestore, Ellipsis, Lock, Pencil } from 'lucide-react';
@@ -88,7 +89,7 @@ function ClientView({ client }: { client: Client }) {
   const files = v.fileLinks.filter((f) => f.clientId === client.id).length;
   const notes = v.clientNotes.filter((n) => n.clientId === client.id).length;
 
-  const go = (next: TabKey) => q.set({ tab: next === 'overview' ? null : next, show: null }, { push: true });
+  const go = (next: TabKey) => q.set({ tab: next === 'overview' ? null : next, show: null, from: null }, { push: true });
 
   const archive = async () => {
     if (!(await confirm({ title: `Archive ${client.name}?`, body: 'It leaves the lists and no more tasks are created for it. Its history is kept and it can be restored.', confirmLabel: 'Archive', danger: true }))) return;

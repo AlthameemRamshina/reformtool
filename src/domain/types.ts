@@ -255,6 +255,11 @@ export interface PlanLine {
   estimateMin: number;
   platforms: string[];
   icon: string;
+  /**
+   * True for a deliverable owed one time: in the month its plan starts and in no other.
+   * Absent or false: owed every month the plan is in force.
+   */
+  once?: boolean;
 }
 
 /** A package: a price and the deliverables it promises. Also the plan templates in the plan editor. */
@@ -440,6 +445,7 @@ export interface Retainer extends Row {
 /**
  * A client's deliverable plan from a month onward. A new version never rewrites an earlier
  * month: the plan for month M is the latest version whose `effectiveMonth` is not after M.
+ * Its one-time lines are owed in `effectiveMonth` alone; the rest every month it is in force.
  */
 export interface PlanVersion extends Row {
   clientId: ID;

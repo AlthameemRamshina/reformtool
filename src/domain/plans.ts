@@ -89,8 +89,17 @@ export function coverage(r: Retainer, month: MonthKey, cal: WorkCalendar): Cover
 // ---------- plans
 
 /**
- * The plan in force for a month: the latest version that starts on or before it. `versions`
- * are one client's.
+ * The lines of a version that `month` owes: all of them in the month the version starts,
+ * and from then on only the ones that repeat. A one-time line ("a brand film in January")
+ * is January's alone.
+ */
+export function linesIn(version: Pick<PlanVersion, 'effectiveMonth' | 'lines'>, month: MonthKey): PlanLine[] {
+  return version.effectiveMonth === month ? version.lines : version.lines.filter((l) => !l.once);
+}
+
+/**
+ * The plan in force for a month: the latest version that starts on or before it, holding
+ * the lines that month owes (`linesIn`). `versions` are one client's.
  *
  * A version that does not repeat makes one batch, in the month it starts, and is invisible
  * to every other month. So a one-off month ("festival campaign instead of the usual plan")
@@ -103,22 +112,24 @@ export function planFor(versions: PlanVersion[], month: MonthKey): PlanVersion |
     if (!v.repeats && v.effectiveMonth !== month) continue;
     if (!best || v.effectiveMonth > best.effectiveMonth || (v.effectiveMonth === best.effectiveMonth && v.createdAt > best.createdAt)) best = v;
   }
-  return best;
+  if (!best || best.effectiveMonth === month || !best.lines.some((l) => l.once)) return best;
+  return { ...best, lines: linesIn(best, month) };
 }
 
-/** How many units of a line a month owes. */
+/** How many units of a line a month owes. A one-time line is owed whole: a share of "one website" is not a thing. */
 export function plannedCount(line: PlanLine, cov: Coverage, prorate: boolean): number {
   if (line.count <= 0 || cov.days.length === 0) return 0;
-  if (!prorate || cov.fraction >= 1) return line.count;
+  if (!prorate || cov.fraction >= 1 || line.once) return line.count;
   return Math.max(1, Math.round(line.count * cov.fraction));
 }
 
-export function rhythmLabel(line: Pick<PlanLine, 'rhythm' | 'count'>): string {
+export function rhythmLabel(line: Pick<PlanLine, 'rhythm' | 'count' | 'once'>): string {
   const r = line.rhythm;
   const ord = (n: number) => `${n}${n % 10 === 1 && n !== 11 ? 'st' : n % 10 === 2 && n !== 12 ? 'nd' : n % 10 === 3 && n !== 13 ? 'rd' : 'th'}`;
   switch (r.kind) {
     case 'weekly': {
       const perWeek = Math.round(line.count / 4);
+      if (line.once) return line.count === 1 ? 'In the month' : 'Through the month';
       if (line.count < 4) return line.count === 1 ? 'Once a month' : `${line.count} a month`;
       return `${perWeek} a week`;
     }

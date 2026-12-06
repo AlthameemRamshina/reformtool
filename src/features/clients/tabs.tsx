@@ -215,6 +215,9 @@ export function Overview({ client }: { client: Client }) {
 
 type Show = 'open' | 'done' | 'dropped' | 'all';
 const isShow = (s: string): s is Show => s === 'open' || s === 'done' || s === 'dropped' || s === 'all';
+/** Where the work came from: the plan, or asked for on top of it (extras and one-offs). */
+type From = '' | 'plan' | 'extra';
+const isFrom = (s: string): s is From => s === 'plan' || s === 'extra';
 
 export function TasksTab({ client }: { client: Client }) {
   const v = useView();
@@ -223,8 +226,11 @@ export function TasksTab({ client }: { client: Client }) {
   const [adding, setAdding] = useState(false);
   const raw = q.get('show');
   const show: Show = isShow(raw) ? raw : 'open';
+  const fromRaw = q.get('from');
+  const from: From = isFrom(fromRaw) ? fromRaw : '';
 
-  const all = useMemo(() => v.tasks.filter((t) => t.clientId === client.id), [v, client.id]);
+  const mine = useMemo(() => v.tasks.filter((t) => t.clientId === client.id), [v, client.id]);
+  const all = useMemo(() => (from ? mine.filter((t) => (t.origin === 'plan') === (from === 'plan')) : mine), [mine, from]);
   const groups = useMemo(() => {
     const open = sortBy(
       all.filter((t) => !t.completedAt && !t.cancelledAt),
@@ -259,6 +265,17 @@ export function TasksTab({ client }: { client: Client }) {
             { value: 'all', label: 'All', count: groups.all.length },
           ]}
         />
+        <Segmented<From>
+          aria-label="Where the work came from"
+          size="sm"
+          value={from}
+          onChange={(x) => q.set({ from: x || null })}
+          options={[
+            { value: '', label: 'All work' },
+            { value: 'plan', label: 'From the plan' },
+            { value: 'extra', label: 'Extras' },
+          ]}
+        />
         <Spacer />
         <Link to={`/projects?client=${client.id}`} className={buttonClass({ variant: 'ghost', size: 'sm' })}>
           Open in Projects
@@ -273,7 +290,11 @@ export function TasksTab({ client }: { client: Client }) {
 
       {rows.length === 0 ? (
         <Card>
-          <EmptyState compact title={all.length === 0 ? `No tasks for ${client.name} yet` : show === 'open' ? 'Nothing is open for this client' : `No ${show === 'all' ? '' : show} tasks`} body={all.length === 0 ? 'Tasks are created from the plan each month, or added as extras.' : undefined} />
+          <EmptyState
+            compact
+            title={mine.length === 0 ? `No tasks for ${client.name} yet` : all.length === 0 ? (from === 'extra' ? 'No extras for this client' : 'Nothing from the plan yet') : show === 'open' ? `Nothing ${from === 'extra' ? 'extra ' : ''}is open for this client` : `No ${show === 'all' ? '' : `${show} `}${from === 'extra' ? 'extras' : 'tasks'}`}
+            body={mine.length === 0 ? 'Tasks are created from the plan each month, or added as extras.' : undefined}
+          />
         </Card>
       ) : (
         <Card pad={false}>

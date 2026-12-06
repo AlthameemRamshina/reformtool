@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { docTotals } from '@/domain/billing';
 import { bookOf } from '@/domain/months';
 import { PERMISSION_KEYS, scopeOf } from '@/domain/permissions';
+import { planFor } from '@/domain/plans';
 import { RepoError, type ID, type Member, type Role, type Tables, type Task } from '@/domain/types';
 import { addDays, dateOfTs } from '@/lib/dates';
 import * as A from './actions';
@@ -50,6 +51,9 @@ function view(): View {
   if (st.kind !== 'ok') throw new Error('not signed in');
   return buildView(t(), st.session, dateOfTs(NOW, st.session.tenant.timezone), store.getState().version);
 }
+
+/** The lines a client's month owes by the plan in force for it. */
+const planForMonth = (clientId: ID, month: string) => planFor(t().planVersions.filter((p) => p.clientId === clientId), month)!.lines;
 
 async function refused(p: Promise<unknown>, code: RepoError['code']): Promise<RepoError> {
   try {
@@ -576,6 +580,77 @@ describe('months and plans', () => {
     expect(down.surplus.length).toBeGreaterThan(0);
     for (const id of down.surplus) expect(t().tasks.find((x) => x.id === id)!.planLineKey).toBe(target.line!.key);
     await refused(A.savePlan(cm!.client.id, { effectiveMonth: '2026-11', lines: lowered, repeats: true }), 'validation');
+  });
+
+  it('a one-time deliverable is its month’s alone; a month planned ahead keeps its own plan and can be put on the boards early', async () => {
+    owner();
+    const v = view();
+    const full = (id: ID, month: string) => {
+      const m = clientMonth(v, id, month);
+      return !!m && !!m.retainer && !m.partial;
+    };
+    const cm = v.clients.map((c) => clientMonth(v, c.id, '2026-12')).find((m) => m && m.version && m.version.repeats && m.version.lines.length > 0 && full(m.client.id, '2026-12') && full(m.client.id, '2027-01') && full(m.client.id, '2027-02'));
+    expect(cm, 'a client covered in full from December to February').toBeTruthy();
+    const id = cm!.client.id;
+    const usual = cm!.version!.lines;
+    const monthly = usual.reduce((n, l) => n + l.count, 0);
+    const mine = (month: string, key?: string) => t().tasks.filter((x) => x.clientId === id && x.workMonth === month && x.origin === 'plan' && (!key || x.planLineKey === key));
+    const decBefore = mine('2026-12').length;
+
+    // ---- December gets a brand film, twice over, one time.
+    const film = { key: '', name: 'Brand film', description: '', boardId: usual[0]!.boardId, type: 'Film', count: 2, rhythm: { kind: 'anytime' as const }, ownerId: null, reviewerId: null, copyId: null, estimateMin: 120, platforms: [], icon: 'video', once: true };
+    const dec = await A.savePlan(id, { effectiveMonth: '2026-12', lines: [...usual, film] });
+    expect(dec.onBoards).toBe(true);
+    expect(dec.created).toBe(2);
+    expect(dec.version.repeats).toBe(true);
+    const filmKey = dec.version.lines.find((l) => l.name === 'Brand film')!.key;
+    expect(filmKey).not.toBe('');
+    expect(dec.version.lines.find((l) => l.key === filmKey)!.once).toBe(true);
+    expect(usual.every((l) => !dec.version.lines.find((x) => x.key === l.key)!.once)).toBe(true);
+    expect(mine('2026-12', filmKey)).toHaveLength(2);
+    expect(mine('2026-12')).toHaveLength(decBefore + 2);
+    // January follows December without the film.
+    const jan = clientMonth(view(), id, '2027-01')!;
+    expect(jan.version!.id).toBe(dec.version.id);
+    expect(jan.lines.some((l) => l.line?.key === filmKey)).toBe(false);
+    expect(jan.book.planned).toBe(monthly);
+
+    // ---- January is given a plan of its own: two more of the first line. Nothing happens on the boards yet.
+    const tasksBefore = t().tasks.length;
+    const raised = planForMonth(id, '2027-01').map((l, i) => (i === 0 ? { ...l, count: l.count + 2 } : l));
+    const own = await A.savePlan(id, { effectiveMonth: '2027-01', lines: raised, note: 'Two more from January' });
+    expect(own.onBoards).toBe(false);
+    expect(own.created).toBe(0);
+    expect(own.later).toEqual([]);
+    expect(t().tasks).toHaveLength(tasksBefore);
+    expect(clientMonth(view(), id, '2027-01')!.book.planned).toBe(monthly + 2);
+    // February follows January; December reads as it did.
+    expect(clientMonth(view(), id, '2027-02')!.book.planned).toBe(monthly + 2);
+    expect(clientMonth(view(), id, '2026-12')!.lines.find((l) => l.line?.key === usual[0]!.key)!.planned).toBe(usual[0]!.count);
+    // Changing December again does not reach January, and the save says so.
+    const again = await A.savePlan(id, { effectiveMonth: '2026-12', lines: dec.version.lines, note: 'No change' });
+    expect(again.later).toEqual(['2027-01']);
+    expect(again.created).toBe(0);
+    expect(clientMonth(view(), id, '2027-01')!.book.planned).toBe(monthly + 2);
+
+    // ---- January is put on the boards ahead of its first day, and then follows its plan at once.
+    const made = await A.createMonth(id, '2027-01');
+    expect(made).toBe(monthly + 2);
+    expect(mine('2027-01')).toHaveLength(monthly + 2);
+    expect(mine('2027-01').every((x) => x.dueOn >= '2027-01-01' && x.dueOn <= '2027-01-31')).toBe(true);
+    expect(mine('2027-01', filmKey)).toHaveLength(0);
+    const more = await A.savePlan(id, { effectiveMonth: '2027-01', lines: own.version.lines.map((l, i) => (i === 0 ? { ...l, count: l.count + 1 } : l)) });
+    expect(more.onBoards).toBe(true);
+    expect(more.created).toBe(1);
+    expect(mine('2027-01')).toHaveLength(monthly + 3);
+
+    // ---- When January comes, the monthly run finds nothing missing for this client and makes no film.
+    setNowForTests('2027-01-03T06:00:00.000Z');
+    runJobs();
+    expect(mine('2027-01')).toHaveLength(monthly + 3);
+    expect(mine('2027-01', filmKey)).toHaveLength(0);
+    const seqs = new Set(mine('2027-01').map((x) => `${x.planLineKey}:${x.seq}`));
+    expect(seqs.size).toBe(monthly + 3);
   });
 
   it('a lapsed retainer creates nothing until it is renewed', async () => {

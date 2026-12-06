@@ -12,7 +12,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createMonth, removePause } from '@/data/actions';
 import { clientMonth, type ClientMonth } from '@/data/select';
 import { planFor } from '@/domain/plans';
-import { closeApp, currentView, freshData, installDom, openApp, signInAs, tables } from '@/test/app';
+import { closeApp, currentView, freshData, installDom, openApp, SEED, signInAs, tables } from '@/test/app';
 import { filterClients } from './filter';
 
 beforeAll(installDom);
@@ -415,8 +415,10 @@ describe('changing a plan mid-month', () => {
     const tasksBefore = tables().tasks.length;
     const before = tables().planVersions.find((p) => p.clientId === 'c_10')!;
     const posters = before.lines.find((l) => l.name === 'Posters')!;
+    // It opens on the month the plan starts, not on a month that owes nothing.
+    expect(within(screen.getByRole('tablist', { name: 'Month being planned' })).getByRole('tab', { name: /^January 2027/ })).toHaveAttribute('aria-selected', 'true');
     await user.click(within(editor).getByRole('button', { name: 'One more Posters' }));
-    expect(screen.getByText(/Change nothing\. The plan starts in January 2027/)).toBeInTheDocument();
+    expect(screen.getByTestId('plan-later')).toHaveTextContent('Saving changes nothing on the boards yet.');
     await user.click(screen.getByRole('button', { name: 'Save plan' }));
     expect(await screen.findByTestId('plan-result')).toHaveTextContent('nothing changed in December 2026');
     const after = tables().planVersions.filter((p) => p.clientId === 'c_10');
@@ -428,12 +430,228 @@ describe('changing a plan mid-month', () => {
   });
 
   it('shows the plan read-only to someone who may not change it', async () => {
-    await openApp('/clients/c_03?tab=plan', 'u_ramesh');
+    const { user } = await openApp('/clients/c_03?tab=plan', 'u_ramesh');
     const table = await screen.findByRole('table', { name: 'Plan lines' });
     expect(table).toHaveTextContent('Posters');
     expect(screen.queryByRole('button', { name: 'Save plan' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'One more Posters' })).not.toBeInTheDocument();
     expect(document.querySelector('[aria-label="Plan history"]')).not.toBeNull();
+    // They can still look at the months to come.
+    await user.click(within(screen.getByRole('tablist', { name: 'Month being planned' })).getByRole('tab', { name: /^January 2027/ }));
+    expect(await screen.findByRole('table', { name: 'Plan lines' })).toHaveTextContent('Posters');
+    expect(screen.queryByRole('button', { name: 'Save plan' })).not.toBeInTheDocument();
+  });
+});
+
+describe('planning month by month', () => {
+  const versions = (clientId: string) => tables().planVersions.filter((p) => p.clientId === clientId);
+  const strip = () => screen.getByRole('tablist', { name: 'Month being planned' });
+  const monthTab = (name: RegExp) => within(strip()).getByRole('tab', { name });
+  const editorOf = async () => (await screen.findByText('Deliverable plan')).closest<HTMLElement>('[aria-label="Plan editor"]')!;
+
+  it('a one-time deliverable is made this month and is not owed the month after', async () => {
+    const { user } = await openApp('/clients/c_03?tab=plan', 'u_nihal');
+    const editor = await editorOf();
+    const start = monthOf('c_03', '2026-12').book.planned;
+    const january = monthOf('c_03', '2027-01').book.planned;
+    const before = planTasks('c_03', '2026-12').length;
+    expect(monthTab(/^December 2026/)).toHaveAttribute('aria-selected', 'true');
+    expect(monthTab(/^January 2027/)).toHaveTextContent('carried forward');
+
+    await user.click(within(editor).getByRole('button', { name: 'Add deliverable' }));
+    const lines = within(editor).getAllByRole('listitem');
+    const line = lines[lines.length - 1]!;
+    await user.type(within(line).getByLabelText('Deliverable'), 'Brand film');
+    // Every deliverable says whether it comes every month or one time; a new one starts as every month.
+    const often = within(line).getByRole('combobox', { name: 'How often Brand film is owed' });
+    expect(often).toHaveValue('monthly');
+    await user.selectOptions(often, 'once');
+    for (let i = 0; i < 3; i++) await user.click(within(line).getByRole('button', { name: 'One fewer Brand film' }));
+    expect(screen.getByTestId('plan-total')).toHaveTextContent(String(start + 1));
+    expect(screen.getByRole('complementary', { name: 'What saving does' })).toHaveTextContent(`${start} every month · 1 one time, December only.`);
+    expect(screen.getByTestId('plan-creates')).toHaveTextContent('Create 1 task');
+
+    await user.click(screen.getByRole('button', { name: 'Save plan' }));
+    expect(await screen.findByTestId('plan-result')).toHaveTextContent('1 task created for December 2026.');
+    const saved = versions('c_03').find((p) => p.effectiveMonth === '2026-12')!;
+    const film = saved.lines.find((l) => l.name === 'Brand film')!;
+    expect(film.once).toBe(true);
+    expect(saved.lines.filter((l) => l.once)).toHaveLength(1);
+    expect(saved.repeats).toBe(true);
+    expect(planTasks('c_03', '2026-12')).toHaveLength(before + 1);
+    expect(planTasks('c_03', '2026-12', film.key)).toHaveLength(1);
+    // December owes it; January does not, and owes everything else it did.
+    expect(monthOf('c_03', '2026-12').book.planned).toBe(start + 1);
+    expect(monthOf('c_03', '2027-01').book.planned).toBe(january);
+    expect(monthOf('c_03', '2027-01').lines.some((l) => l.line?.key === film.key)).toBe(false);
+
+    // The January tab shows the same: the film is not there to be edited.
+    await user.click(monthTab(/^January 2027/));
+    await waitFor(() => expect(monthTab(/^January 2027/)).toHaveAttribute('aria-selected', 'true'));
+    const jan = await editorOf();
+    expect(within(jan).queryByRole('listitem', { name: 'Brand film' })).not.toBeInTheDocument();
+    expect(within(jan).getByRole('listitem', { name: 'Posters' })).toBeInTheDocument();
+    expect(screen.getByTestId('plan-total')).toHaveTextContent(String(january));
+    expect(screen.getByTestId('plan-month')).toHaveTextContent('January 2027 carries on with the monthly deliverables of the months before it, until you save a change here.');
+
+    // The Deliverables tab marks it, in December only.
+    await user.click(screen.getByRole('tab', { name: /^Deliverables/ }));
+    await linesTable('January 2027');
+    expect(screen.queryByText('Brand film')).not.toBeInTheDocument();
+  });
+
+  it('a later month can be given its own plan without touching this one, and the months after follow it', async () => {
+    const { user, url } = await openApp('/clients/c_03?tab=plan', 'u_nihal');
+    await editorOf();
+    const december = monthOf('c_03', '2026-12').book;
+    const tasks = tables().tasks.length;
+    const before = versions('c_03').length;
+    const posters = planFor(versions('c_03'), '2026-12')!.lines.find((l) => l.key === 'pl_tid_posters')!.count;
+
+    await user.click(monthTab(/^January 2027/));
+    await waitFor(() => expect(url()).toBe('/clients/c_03?tab=plan&month=2027-01'));
+    const editor = await editorOf();
+    await user.click(within(editor).getByRole('button', { name: 'One more Posters' }));
+    await user.click(within(editor).getByRole('button', { name: 'One more Posters' }));
+    await user.click(screen.getByRole('button', { name: 'Save plan' }));
+    expect(await screen.findByTestId('plan-result')).toHaveTextContent('Its tasks are created on 1 Jan 2027; nothing changed in December 2026.');
+    expect(versions('c_03')).toHaveLength(before + 1);
+    expect(tables().tasks).toHaveLength(tasks);
+    const count = (month: string) => planFor(versions('c_03'), month)!.lines.find((l) => l.key === 'pl_tid_posters')!.count;
+    expect(count('2026-12')).toBe(posters);
+    expect(count('2027-01')).toBe(posters + 2);
+    expect(count('2027-02')).toBe(posters + 2);
+    expect(monthOf('c_03', '2026-12').book).toEqual(december);
+    await waitFor(() => expect(monthTab(/^January 2027/)).toHaveTextContent('its own plan'));
+    expect(monthTab(/^February 2027/)).toHaveTextContent('carried forward');
+
+    // Back on December, the page says January will not follow a change made here.
+    await user.click(monthTab(/^December 2026/));
+    await waitFor(() => expect(url()).toBe('/clients/c_03?tab=plan&month=2026-12'));
+    expect(await screen.findByTestId('plan-month')).toHaveTextContent('January 2027 has a plan of its own and does not follow a change made here.');
+  });
+
+  it('any month of the coming year can be added, and a month is not left with unsaved changes by accident', async () => {
+    const { user, url } = await openApp('/clients/c_03?tab=plan', 'u_nihal');
+    const editor = await editorOf();
+    expect(within(strip()).getAllByRole('tab').map((t) => t.firstElementChild!.textContent)).toEqual(['December 2026', 'January 2027', 'February 2027']);
+
+    await user.click(screen.getByRole('button', { name: 'Add month' }));
+    await user.click(await screen.findByRole('menuitem', { name: /^April 2027/ }));
+    await waitFor(() => expect(url()).toBe('/clients/c_03?tab=plan&month=2027-04'));
+    expect(monthTab(/^April 2027/)).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByTestId('plan-month')).toHaveTextContent('April 2027 carries on');
+
+    // Change something, then try to leave: it asks first, and staying keeps the change.
+    const april = await editorOf();
+    expect(april).not.toBe(editor);
+    await user.click(within(april).getByRole('button', { name: 'One more Posters' }));
+    const total = screen.getByTestId('plan-total').textContent;
+    await user.click(monthTab(/^December 2026/));
+    const sure = await screen.findByRole('dialog', { name: 'Leave April 2027 without saving?' });
+    await user.click(within(sure).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Leave April 2027 without saving?' })).not.toBeInTheDocument());
+    expect(url()).toBe('/clients/c_03?tab=plan&month=2027-04');
+    expect(screen.getByTestId('plan-total')).toHaveTextContent(total!);
+
+    // Leaving for real drops it: nothing was saved for April.
+    await user.click(monthTab(/^December 2026/));
+    await user.click(within(await screen.findByRole('dialog', { name: 'Leave April 2027 without saving?' })).getByRole('button', { name: 'Discard them' }));
+    await waitFor(() => expect(url()).toBe('/clients/c_03?tab=plan&month=2026-12'));
+    expect(versions('c_03').some((p) => p.effectiveMonth === '2027-04')).toBe(false);
+    // A month that has passed is not offered: the address falls back to the month being planned.
+    closeApp();
+    await openApp('/clients/c_03?tab=plan&month=2026-10', 'u_nihal');
+    await editorOf();
+    expect(monthTab(/^December 2026/)).toHaveAttribute('aria-selected', 'true');
+    expect(within(strip()).queryByRole('tab', { name: /^October 2026/ })).not.toBeInTheDocument();
+  });
+
+  it('the details of a deliverable are folded away until asked for, and say what they hold', async () => {
+    const { user } = await openApp('/clients/c_03?tab=plan', 'u_nihal');
+    const editor = await editorOf();
+    const line = within(editor).getByRole('listitem', { name: 'Posters' });
+    const saved = planFor(versions('c_03'), '2026-12')!.lines.find((l) => l.key === 'pl_tid_posters')!;
+    expect(within(line).queryByLabelText('Called on a card')).not.toBeInTheDocument();
+    const toggle = within(line).getByRole('button', { name: 'Show the details of Posters' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await user.click(toggle);
+    expect(within(line).getByLabelText('Called on a card')).toHaveValue(saved.type);
+    expect(within(line).getByLabelText('Description')).toHaveValue(saved.description);
+    expect(within(line).getByRole('button', { name: 'Hide the details of Posters' })).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('button', { name: 'Save plan' })).toBeDisabled();
+  });
+});
+
+describe('everything done for a month', () => {
+  it('lists the finished work of the month, from the plan and outside it, and counts the extras', async () => {
+    const { user } = await openApp('/clients/c_02?tab=deliverables&month=2026-11', 'u_nihal');
+    await linesTable('November 2026');
+    const m = monthOf('c_02', '2026-11');
+    const done = m.tasks.filter((t) => t.completedAt && !t.cancelledAt);
+    const extras = done.filter((t) => t.origin !== 'plan');
+    expect(m.book.delivered).toBeGreaterThan(0);
+    expect(screen.getByTestId('done-sum')).toHaveTextContent(`${m.book.delivered + m.extrasBook.delivered} done: ${m.book.delivered} from the plan · ${m.extrasBook.delivered} extra`);
+    expect(screen.getByTestId('book-extras')).toHaveTextContent(String(m.extrasBook.delivered));
+    const card = document.querySelector<HTMLElement>('[aria-label="Done for November 2026"]')!;
+    const group = within(card).getByRole('radiogroup', { name: 'Which finished work' });
+    expect(within(group).getByRole('radio', { name: new RegExp(`^All done\\s*${m.book.delivered + m.extrasBook.delivered}$`) })).toBeChecked();
+    const rows = () => within(card).queryAllByRole('listitem');
+    expect(rows()).toHaveLength(Math.min(done.length, 10));
+
+    await user.click(within(group).getByRole('radio', { name: /^From the plan/ }));
+    await waitFor(() => expect(rows().every((r) => r.dataset.origin === 'plan')).toBe(true));
+    expect(rows()).toHaveLength(Math.min(done.length - extras.length, 10));
+    await user.click(within(group).getByRole('radio', { name: /^Extras/ }));
+    await waitFor(() => expect(rows()).toHaveLength(Math.min(extras.length, 10)));
+    expect(rows().every((r) => r.dataset.origin === 'extra')).toBe(true);
+    if (extras.length === 0) expect(card).toHaveTextContent('No extra has been finished for November.');
+  });
+
+  it('an extra that is finished is counted as done, beside the plan and not inside it', async () => {
+    // The sample's one finished extra: a launch reel asked for in November, outside the plan.
+    const { user } = await openApp('/clients/c_12?tab=deliverables&month=2026-11', SEED.ownerUserId);
+    await linesTable('November 2026');
+    const m = monthOf('c_12', '2026-11');
+    expect(m.extrasBook.delivered).toBe(1);
+    expect(screen.getByTestId('book-extras')).toHaveTextContent('1');
+    // The six figures of the plan still add up on their own: the extra is not one of them.
+    expectReconciled(m);
+    expect(screen.getByTestId('done-sum')).toHaveTextContent(`${m.book.delivered + 1} done: ${m.book.delivered} from the plan · 1 extra`);
+    const card = document.querySelector<HTMLElement>('[aria-label="Done for November 2026"]')!;
+    await user.click(within(card).getByRole('radio', { name: /^Extras/ }));
+    await waitFor(() => expect(within(card).getAllByRole('listitem')).toHaveLength(1));
+    expect(within(card).getByText('Showroom launch reel')).toBeInTheDocument();
+    expect(within(card).getByRole('listitem')).toHaveTextContent('Extra');
+
+    // The same on the Tasks tab: done, extras only.
+    await user.click(screen.getByRole('tab', { name: /^Tasks/ }));
+    await user.click(within(await screen.findByRole('radiogroup', { name: 'Which tasks' })).getByRole('radio', { name: /^Done/ }));
+    await user.click(within(screen.getByRole('radiogroup', { name: 'Where the work came from' })).getByRole('radio', { name: 'Extras' }));
+    const wanted = currentView().tasks.filter((t) => t.clientId === 'c_12' && t.origin !== 'plan' && t.completedAt && !t.cancelledAt);
+    expect(wanted).toHaveLength(1);
+    const table = await screen.findByRole('table', { name: /^Tasks for / });
+    await waitFor(() => expect(within(table).getAllByRole('row').length - 1).toBe(1));
+    expect(within(table).getByText('Showroom launch reel')).toBeInTheDocument();
+    // The counts beside Open, Done and Dropped follow the same choice.
+    expect(within(screen.getByRole('radiogroup', { name: 'Which tasks' })).getByRole('radio', { name: /^Done\s*1$/ })).toBeChecked();
+  });
+
+  it('a month to come can be put on the boards from its own page', async () => {
+    const { user } = await openApp('/clients/c_03?tab=deliverables&month=2027-01', 'u_nihal');
+    await linesTable('January 2027');
+    const owed = monthOf('c_03', '2027-01').book.planned;
+    expect(owed).toBeGreaterThan(0);
+    expect(planTasks('c_03', '2027-01')).toHaveLength(0);
+    await user.click(screen.getByRole('button', { name: 'Create January’s tasks now' }));
+    await waitFor(() => expect(planTasks('c_03', '2027-01')).toHaveLength(owed));
+    expect(monthOf('c_03', '2027-01').book.notCreated).toBe(0);
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Create January’s tasks now' })).not.toBeInTheDocument());
+    // Three months out is too far to plan on the boards.
+    closeApp();
+    await openApp('/clients/c_03?tab=deliverables&month=2027-03', 'u_nihal');
+    await linesTable('March 2027');
+    expect(screen.queryByRole('button', { name: /Create March’s tasks now/ })).not.toBeInTheDocument();
   });
 });
 

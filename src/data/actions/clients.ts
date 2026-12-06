@@ -345,9 +345,13 @@ export const endRetainer = (id: ID, on: ISODate, markClientEnded: boolean) =>
 
 export interface PlanInput {
   effectiveMonth: MonthKey;
-  /** A line with an empty `key` is new. */
+  /** A line with an empty `key` is new. A line with `once` is owed in `effectiveMonth` alone. */
   lines: PlanLine[];
-  repeats: boolean;
+  /**
+   * False for a whole plan that makes one batch and is invisible to every other month. Left
+   * out, a plan repeats, unless it replaces one that did not and every line is still one-time.
+   */
+  repeats?: boolean;
   note?: string;
 }
 
@@ -367,7 +371,7 @@ function cleanLines(c: Ctx, lines: PlanLine[]): PlanLine[] {
     c.needPerson(l.copyId, 'copywriter');
     const key = l.key && !seen.has(l.key) ? l.key : newId('pl');
     seen.add(key);
-    return { key, name, description: l.description.trim(), boardId: l.boardId, type, count: l.count, rhythm: l.rhythm, ownerId: l.ownerId ?? null, reviewerId: l.reviewerId ?? null, copyId: l.copyId ?? null, estimateMin: Math.round(l.estimateMin), platforms: l.platforms ?? [], icon: l.icon || 'file' };
+    return { key, name, description: l.description.trim(), boardId: l.boardId, type, count: l.count, rhythm: l.rhythm, ownerId: l.ownerId ?? null, reviewerId: l.reviewerId ?? null, copyId: l.copyId ?? null, estimateMin: Math.round(l.estimateMin), platforms: l.platforms ?? [], icon: l.icon || 'file', ...(l.once ? { once: true } : {}) };
   });
 }
 
@@ -429,19 +433,31 @@ export const savePlan = (clientId: ID, input: PlanInput) =>
     if (input.effectiveMonth < c.month) c.invalid('A plan cannot change a month that has already passed. Start it from this month or a later one.');
     if (input.effectiveMonth > addMonths(c.month, 12)) c.invalid('Start the plan within the next twelve months.');
     const lines = cleanLines(c, input.lines);
-    const same = c.all('planVersions').find((v) => v.clientId === clientId && v.effectiveMonth === input.effectiveMonth);
+    const mine = c.all('planVersions').filter((v) => v.clientId === clientId);
+    const same = mine.find((v) => v.effectiveMonth === input.effectiveMonth);
+    const repeats = input.repeats ?? !(same?.repeats === false && lines.every((l) => l.once));
     let version: PlanVersion;
-    if (same) version = c.put('planVersions', { ...same, lines, repeats: input.repeats, note: (input.note ?? '').trim(), createdAt: c.now, createdBy: c.me });
-    else version = c.add('planVersions', { clientId, effectiveMonth: input.effectiveMonth, lines, repeats: input.repeats, note: (input.note ?? '').trim(), createdAt: c.now, createdBy: c.me });
-    c.audit('plan', clientId, same ? 'edited' : 'created', `${same ? 'Changed' : 'Set'} ${client.name}’s plan from ${input.effectiveMonth}: ${lines.reduce((n, l) => n + l.count, 0)} deliverables a month`, same?.lines, lines);
-    // A plan that starts this month brings this month's board in line with it at once.
+    if (same) version = c.put('planVersions', { ...same, lines, repeats, note: (input.note ?? '').trim(), createdAt: c.now, createdBy: c.me });
+    else version = c.add('planVersions', { clientId, effectiveMonth: input.effectiveMonth, lines, repeats, note: (input.note ?? '').trim(), createdAt: c.now, createdBy: c.me });
+    const count = (list: PlanLine[]) => list.reduce((n, l) => n + l.count, 0);
+    const monthly = count(lines.filter((l) => repeats && !l.once));
+    const single = count(lines) - monthly;
+    c.audit('plan', clientId, same ? 'edited' : 'created', `${same ? 'Changed' : 'Set'} ${client.name}’s plan from ${input.effectiveMonth}: ${[monthly || !single ? `${monthly} deliverables a month` : '', single ? `${single} one time` : ''].filter(Boolean).join(' and ')}`, same?.lines, lines);
+    // A plan for this month brings this month's boards in line with it at once. So does a plan for
+    // a month to come whose tasks were created ahead of time: what is on the boards follows the plan.
+    const onBoards = input.effectiveMonth === c.month || c.all('tasks').some((t) => t.clientId === clientId && t.workMonth === input.effectiveMonth && t.origin === 'plan');
     let created: Task[] = [];
     let surplus: Task[] = [];
-    if (input.effectiveMonth === c.month) {
-      created = createMonthFor(c, client, c.month);
-      surplus = surplusTasks(c, client, c.month);
+    if (onBoards) {
+      created = createMonthFor(c, client, input.effectiveMonth);
+      surplus = surplusTasks(c, client, input.effectiveMonth);
     }
-    return { version, created: created.length, surplus: surplus.map((t) => t.id) };
+    // Later months that were given a plan of their own keep it: this save does not reach them.
+    const later = mine
+      .map((v) => v.effectiveMonth)
+      .filter((m) => m > input.effectiveMonth)
+      .sort();
+    return { version, created: created.length, surplus: surplus.map((t) => t.id), onBoards, later };
   });
 
 export const createMonth = (clientId: ID, month: MonthKey) =>

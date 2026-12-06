@@ -89,6 +89,8 @@ export function ClientsList() {
         'Days to renewal': ret?.daysLeft ?? '',
         [`${month} planned`]: b.planned,
         Delivered: b.delivered,
+        'Extras done': r.month.extrasBook.delivered,
+        'Extras asked for': r.month.extrasBook.planned - r.month.extrasBook.dropped,
         'In progress': b.inProgress,
         'Not started': b.notStarted,
         Dropped: b.dropped,
@@ -233,6 +235,9 @@ export function ClientsList() {
                 <Th sortKey="delivered" sort={sort} onSort={onSort} width={172}>
                   {month} deliverables
                 </Th>
+                <Th width={84} align="right">
+                  Extras done
+                </Th>
                 <Th sortKey="pace" sort={sort} onSort={onSort} width={92}>
                   Pace
                 </Th>
@@ -255,6 +260,7 @@ export function ClientsList() {
                 const ret = r.retainer;
                 const pace = r.month.pace;
                 const book = r.month.book;
+                const extras = r.month.extrasBook;
                 return (
                   <Tr key={c.id} onClick={() => navigate(`/clients/${c.id}`)} aria-label={c.name}>
                     <Td>
@@ -280,6 +286,16 @@ export function ClientsList() {
                         </span>
                       ) : (
                         <span className="text-ink3">{r.month.retainer ? 'No plan this month' : 'Nothing owed this month'}</span>
+                      )}
+                    </Td>
+                    <Td num align="right">
+                      {extras.planned - extras.dropped > 0 ? (
+                        <span>
+                          <b className="font-semibold">{extras.delivered}</b>
+                          <span className="text-ink3"> / {extras.planned - extras.dropped}</span>
+                        </span>
+                      ) : (
+                        <span className="text-ink3">None</span>
                       )}
                     </Td>
                     <Td>

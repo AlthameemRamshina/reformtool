@@ -279,6 +279,26 @@ Rules the actions enforce, whatever a screen offers:
 - The books (`book`, `extrasBook`, `carry`, each line's `book`) count every task of the client;
   the lists beside them (`tasks`, `extras`, `carriedIn`) are the rows this person may open.
 - Any screen with a month picker works for past, current and future months.
+- **A plan, month by month.** A client's deliverables are `PlanVersion`s, one per month that
+  was given a plan of its own. `planFor(versions, month)` in `@/domain/plans` is the only way
+  to ask what a month owes: the latest version that starts on or before it, holding the
+  lines that month owes. A line with `once` is owed in the version's own month and in no
+  other (`linesIn`), and is owed whole in a part month; every other line is owed each month
+  until a later version replaces it. Never read `version.lines` of a stored version to decide
+  what a month owes: go through `planFor`.
+- A month's tasks are on the boards from its first day (the monthly run), or sooner when
+  someone creates them ahead (`createMonth`, up to two months out, from the Plan tab after
+  saving or from the month's Deliverables tab). `savePlan` for this month, or for a month
+  whose tasks are already on the boards, adds what is missing at once and reports what is
+  now beyond the plan; for any other month it changes nothing on the boards.
+- The Plan tab (`features/clients/PlanTab.tsx`) plans one month at a time, named in the
+  address (`?tab=plan&month=YYYY-MM`, shared with the Deliverables tab). With no month in the
+  address it opens on `planStartMonth`: this month when a plan is in force, otherwise the
+  month the plan or the retainer starts, so a client who begins next month is planned from
+  next month. A month that has passed is not offered.
+- Finished work is listed whole on the Deliverables tab ("Everything done for …": the plan's
+  and the extras', with who did each), counted from `book.delivered` and
+  `extrasBook.delivered`. Extras are never added into the plan's six figures.
 
 ### Dates, money, text
 
@@ -377,7 +397,8 @@ exact input types.
 - **clients.ts** — `createClient` `updateClient` `archiveClient` · notes `addClientNote`
   `updateClientNote` `deleteClientNote` · files `addFileLink` `removeFileLink` · retainers
   `addRetainer` `updateRetainer` `renewRetainer` `pauseRetainer` `resumeRetainer`
-  `removePause` `endRetainer` · plans `savePlan` (returns `{created, surplus}`),
+  `removePause` `endRetainer` · plans `savePlan` (returns `{version, created, surplus,
+  onBoards, later}`: `later` are the months after it that keep a plan of their own),
   `createMonth`, `createMonthForAll`
 - **leads.ts** — `leadPhoneTaken` (sync, for the duplicate check) `createLead` `updateLead`
   `setLeadOwner` `setLeadStage` (lost needs a reason) `logLeadActivity` `markLeadAnswered`

@@ -15,7 +15,8 @@ import { emptyTables, store } from '@/data/store';
 import { buildView, type View } from '@/data/view';
 import type { ID, Tables } from '@/domain/types';
 import { as, openDb, seedDb } from '@/test/pg';
-import { addTaskComment, createClient, createTask, deleteBoard, invitePerson, moveTask, savePlan, setBoardPeople, setPersonAccess, updateClient } from '@/data/actions';
+import { addTaskComment, createClient, createMonth, createTask, deleteBoard, invitePerson, moveTask, savePlan, setBoardPeople, setPersonAccess, updateClient } from '@/data/actions';
+import { planFor } from '@/domain/plans';
 import { RepoError } from '@/domain/types';
 import { authIdOf, giveSignIn, stored } from '@/test/pg';
 import { refresh, settled, start, stop } from './sync';
@@ -236,6 +237,59 @@ describe('a new client and what is promised to it', () => {
     const again = await savePlan(client.id, { effectiveMonth: '2026-12', repeats: true, lines: tables().planVersions.find((p) => p.clientId === client.id)!.lines });
     expect(again.created).toBe(0);
     expect((await stored(db, 'tasks')).filter((t) => t.clientId === client.id)).toHaveLength(6);
+  });
+
+  it('a client who starts next month is planned for next month: a one-time deliverable beside the monthly ones, put on the boards ahead, and gone the month after', async () => {
+    await enter(OWNER);
+    const client = await createClient({ name: 'Northgate Clinics', accountManagerId: OWNER, period: { startOn: '2027-01-01', endOn: '2027-12-31' } });
+    // Not yet active: nothing is owed before the work starts.
+    expect((await stored(db, 'clients')).find((c) => c.id === client.id)).toMatchObject({ status: 'onboarding' });
+    const line = { key: '', description: '', ownerId: null, reviewerId: null, copyId: null, estimateMin: 60, platforms: [], icon: 'file' };
+    const saved = await savePlan(client.id, {
+      effectiveMonth: '2027-01',
+      lines: [
+        { ...line, name: 'Posters', type: 'Poster', boardId: 'b_posters', count: 4, rhythm: { kind: 'by_day', day: 20 } },
+        { ...line, name: 'Launch film', type: 'Film', boardId: 'b_video', count: 1, rhythm: { kind: 'on_day', day: 15 }, once: true },
+      ],
+    });
+    // Saving a month to come puts nothing on the boards.
+    expect(saved).toMatchObject({ created: 0, onBoards: false, later: [] });
+    expect((await stored(db, 'tasks')).some((t) => t.clientId === client.id)).toBe(false);
+    // The database keeps which deliverable is one time.
+    const plan = (await stored(db, 'planVersions')).find((p) => p.clientId === client.id)!;
+    expect(plan).toMatchObject({ effectiveMonth: '2027-01', repeats: true });
+    expect(plan.lines.map((l) => [l.name, l.once === true])).toEqual([
+      ['Posters', false],
+      ['Launch film', true],
+    ]);
+
+    // Put on the boards ahead of January: five tasks, dated in January, each on the board its line names.
+    expect(await createMonth(client.id, '2027-01')).toBe(5);
+    const made = (await stored(db, 'tasks')).filter((t) => t.clientId === client.id);
+    expect(made).toHaveLength(5);
+    for (const t of made) expect(t).toMatchObject({ origin: 'plan', workMonth: '2027-01' });
+    expect(made.filter((t) => t.boardId === 'b_video').map((t) => t.dueOn)).toEqual(['2027-01-15']);
+    expect(made.filter((t) => t.boardId === 'b_posters').every((t) => t.dueOn >= '2027-01-01' && t.dueOn <= '2027-01-20')).toBe(true);
+
+    // February owes the posters and not the film, for anyone who reads the plan from the database.
+    stop();
+    await enter('u_anjali');
+    const hers = viewOf(tables(), 'u_anjali', REFORM);
+    expect(hers.clients.some((c) => c.id === client.id)).toBe(true);
+    const versions = tables().planVersions.filter((p) => p.clientId === client.id);
+    expect(planFor(versions, '2027-01')!.lines.map((l) => l.name)).toEqual(['Posters', 'Launch film']);
+    expect(planFor(versions, '2027-02')!.lines.map((l) => l.name)).toEqual(['Posters']);
+    expect(planFor(versions, '2026-12')).toBeNull();
+    // Her January: the four posters are hers to open, dated in January.
+    expect(hers.tasks.filter((t) => t.clientId === client.id && t.boardId === 'b_posters')).toHaveLength(4);
+
+    // Raising January again adds only the difference, now that the month is on the boards.
+    stop();
+    await enter(OWNER);
+    const again = await savePlan(client.id, { effectiveMonth: '2027-01', lines: tables().planVersions.find((p) => p.clientId === client.id)!.lines.map((l) => (l.name === 'Posters' ? { ...l, count: 6 } : l)) });
+    expect(again).toMatchObject({ created: 2, onBoards: true });
+    expect((await stored(db, 'tasks')).filter((t) => t.clientId === client.id)).toHaveLength(7);
+    expect((await stored(db, 'planVersions')).filter((p) => p.clientId === client.id)).toHaveLength(1);
   });
 
   it('somebody who may not add clients or set plans cannot, even straight to the database', async () => {

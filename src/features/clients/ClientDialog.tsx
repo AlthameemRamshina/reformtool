@@ -7,10 +7,10 @@ import { isLive, useAct, useView } from '@/data';
 import { createClient, updateClient, type ClientInput } from '@/data/actions';
 import { suggestGstMode } from '@/domain/billing';
 import type { Client, Currency, ID } from '@/domain/types';
-import { addDays, addMonths, monthStart } from '@/lib/dates';
+import { addDays, addMonths, fmtMonth, monthKey, monthName, monthStart } from '@/lib/dates';
 import { CURRENCIES } from '@/lib/money';
 import { sortBy } from '@/lib/util';
-import { Banner, Button, Combobox, DateInput, Dialog, Field, Input, SectionLabel, Select, Switch, Textarea, type ComboOption } from '@/ui';
+import { Banner, Button, Combobox, DateInput, Dialog, Field, Input, SectionLabel, Segmented, Select, Switch, Textarea, type ComboOption } from '@/ui';
 import { STATUS_LABEL } from './filter';
 
 interface Form {
@@ -33,8 +33,16 @@ interface Form {
   /** Adding only: the dates the work runs between. */
   startOn: string;
   endOn: string;
+  /** Adding only: has the last day been typed, or does it still follow the first one. */
+  endSet: boolean;
 }
 
+/** Where a new client's work begins: the two usual answers, and any other day. */
+type Begins = 'this' | 'next' | 'other';
+
+
+/** The last day of a year of work that begins on `d`: the day before the same month comes round again. */
+const yearFrom = (d: string) => addDays(monthStart(addMonths(monthKey(d), 12)), -1);
 
 export interface ClientDialogProps {
   open: boolean;
@@ -71,19 +79,31 @@ export function ClientDialog({ open, onOpenChange, client, onSaved }: ClientDial
     since: client?.since ?? v.today,
     // A year from the start of this month, so the month being set up is owed in full rather than a share of it.
     startOn: monthStart(v.month),
-    endOn: addDays(monthStart(addMonths(v.month, 12)), -1),
+    endOn: yearFrom(monthStart(v.month)),
+    endSet: false,
   });
   const [f, setF] = useState<Form>(blank);
   const [tried, setTried] = useState(false);
+  const [begins, setBegins] = useState<Begins>('this');
   useEffect(() => {
     if (open) {
       setF(blank());
       setTried(false);
+      setBegins('this');
     }
     // The form is rebuilt each time the dialog opens, from the client as it is then.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, client?.id]);
   const set = <K extends keyof Form>(key: K, value: Form[K]) => setF((cur) => ({ ...cur, [key]: value }));
+  // The last day follows the first, a year on, until someone types one.
+  const startAt = (d: string) => setF((cur) => ({ ...cur, startOn: d, endOn: cur.endSet || !d ? cur.endOn : yearFrom(d) }));
+  const nextMonth = addMonths(v.month, 1);
+  const choose = (b: Begins) => {
+    setBegins(b);
+    if (b === 'this') startAt(monthStart(v.month));
+    if (b === 'next') startAt(monthStart(nextMonth));
+  };
+  const firstMonth = f.startOn ? monthKey(f.startOn) : v.month;
 
   const country = f.country.trim().toLowerCase() === v.tenant.country.toLowerCase() || !f.country.trim() ? v.tenant.country : f.country.trim();
   const home = country === v.tenant.country;
@@ -157,7 +177,7 @@ export function ClientDialog({ open, onOpenChange, client, onSaved }: ClientDial
       onOpenChange={onOpenChange}
       size="lg"
       title={editing ? `Edit ${client.name}` : 'New client'}
-      description={editing ? 'Changes are saved to the client’s record. What they pay is on the Retainer tab.' : 'Next you set what is delivered each month. Those deliverables become tasks on their boards and show on the calendar by their due dates.'}
+      description={editing ? 'Changes are saved to the client’s record. What they pay is on the Retainer tab.' : 'Next you set what is delivered, month by month. Those deliverables become tasks on their boards and show on the calendar by their due dates.'}
       onSubmit={submit}
       footer={
         <>
@@ -215,16 +235,32 @@ export function ClientDialog({ open, onOpenChange, client, onSaved }: ClientDial
 
         {editing ? null : (
           <section className="flex flex-col gap-3">
-            <SectionLabel>When the work runs</SectionLabel>
+            <SectionLabel>When the work starts</SectionLabel>
+            <Segmented<Begins>
+              aria-label="When the work starts"
+              value={begins}
+              onChange={choose}
+              className="self-start"
+              options={[
+                { value: 'this', label: `This month · ${monthName(v.month)}` },
+                { value: 'next', label: `Next month · ${monthName(nextMonth)}` },
+                { value: 'other', label: 'Another date' },
+              ]}
+            />
             <div className="grid grid-cols-2 gap-3">
-              <Field label="Work starts" required error={err('startOn')}>
-                <DateInput value={f.startOn} onChange={(d) => set('startOn', d)} />
-              </Field>
+              {begins === 'other' ? (
+                <Field label="Work starts" required error={err('startOn')}>
+                  <DateInput value={f.startOn} onChange={startAt} />
+                </Field>
+              ) : null}
               <Field label="Runs until" required hint="It can be renewed, paused or ended later." error={err('endOn')}>
-                <DateInput value={f.endOn} onChange={(d) => set('endOn', d)} min={f.startOn || undefined} />
+                <DateInput value={f.endOn} onChange={(d) => setF((cur) => ({ ...cur, endOn: d, endSet: true }))} min={f.startOn || undefined} />
               </Field>
             </div>
-            <p className="text-sm text-ink2">Deliverables are owed for the months inside these dates; a month that is only partly inside owes its share. No fee is set here: that is on the client’s Retainer tab.</p>
+            <p className="text-sm text-ink2" data-testid="client-first-month">
+              Next you set the deliverables, starting with {fmtMonth(firstMonth)}
+              {firstMonth > v.month ? `: nothing is owed in ${monthName(v.month)}` : ''}. Any month after it can be given its own. A month only partly inside these dates owes its share. No fee is set here: that is on the client’s Retainer tab.
+            </p>
           </section>
         )}
 
