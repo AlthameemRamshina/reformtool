@@ -9,12 +9,14 @@
  */
 import { useMemo, useRef, type ReactNode } from 'react';
 import { ClipboardList, Download } from 'lucide-react';
-import { useView, type View } from '@/data';
+import { useNow, useView, type View } from '@/data';
 import { blankDay, dayKey, GRAIN_LABEL, GRAINS, lateWords, periodLabel, reportPeriods, type Grain, type ReportDay, type ReportPeriod } from '@/domain/reports';
+import { liveMinutes, timerState } from '@/domain/timer';
 import type { ID, ISODate, Member } from '@/domain/types';
 import { eachDay, fmtDayMonth, fmtDuration, fmtLong, fmtRange, fmtWeekdayDate, isISODate, maxDate, minDate, plural } from '@/lib/dates';
 import { downloadCSV, toCSV } from '@/lib/util';
 import { useQuery, type Query } from '@/shell/params';
+import { LeftTimerNotice } from '@/widgets/TaskTimer';
 import { Button, Card, CardHeader, Combobox, confirm, DateRangePicker, Dialog, Dot, EmptyState, IconButton, PageHeader, Pagination, Pill, Segmented, Spacer, StatStrip, Table, Tabs, TBody, Td, Th, THead, Toolbar, Tr, usePaged, useSort, Who, type ComboOption } from '@/ui';
 import { Composer, StatePill, whenWords } from './Composer';
 import { daysFor, expectedOn, filesReports, openKey, rangePatch, readablePeople, readGrain, readOpen, readRange, readsEveryone, REPORT_PRESETS, taskWords, type RangeChoice } from './lib';
@@ -79,16 +81,31 @@ function PeriodControls({ p, children }: { p: ReturnType<typeof usePeriod>; chil
   );
 }
 
+/** A day's hours count a timer that is still running, up to the minute they were read: this says so beside them. */
+function Timing({ day }: { day: ReportDay }) {
+  return day.running ? (
+    <Pill tone="ok" dot>
+      Timer running
+    </Pill>
+  ) : null;
+}
+
 function HandedIn({ day, tz }: { day: ReportDay; tz: string }) {
   if (day.state === 'submitted' && day.report?.submittedAt) {
     return (
       <span className="inline-flex flex-wrap items-center gap-1.5">
         <span className="num">{whenWords(day.report.submittedAt, tz)}</span>
         {day.lateDays ? <Pill tone="warn">{lateWords(day.lateDays)}</Pill> : null}
+        <Timing day={day} />
       </span>
     );
   }
-  return <Pill tone={day.state === 'draft' ? 'warn' : 'neutral'}>{day.state === 'draft' ? 'Draft' : 'Not handed in'}</Pill>;
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1.5">
+      <Pill tone={day.state === 'draft' ? 'warn' : 'neutral'}>{day.state === 'draft' ? 'Draft' : 'Not handed in'}</Pill>
+      <Timing day={day} />
+    </span>
+  );
 }
 
 const dash = (minutes: number) => (minutes > 0 ? fmtDuration(minutes) : '—');
@@ -108,6 +125,7 @@ function Mine() {
   };
   return (
     <div className="flex flex-col gap-4">
+      <LeftTimerNotice except={day} />
       <Composer key={day} date={day} onDay={(d) => void goDay(d)} dirtyRef={dirtyRef} />
       <MyHistory current={day} onDay={(d) => void goDay(d)} />
     </div>
@@ -118,8 +136,9 @@ function MyHistory({ current, onDay }: { current: ISODate; onDay: (d: ISODate) =
   const v = useView();
   const q = useQuery();
   const p = usePeriod(q, v.today, 'this_month');
+  const now = useNow(60_000);
   const mine = useMemo(() => new Set([v.me]), [v.me]);
-  const days = useMemo(() => daysFor(v, p.range, mine), [v, p.range, mine]);
+  const days = useMemo(() => daysFor(v, p.range, mine, now), [v, p.range, mine, now]);
   const periods = useMemo(() => reportPeriods(days, p.grain), [days, p.grain]);
   const handedIn = days.filter((d) => d.state === 'submitted');
   const open = days.length - handedIn.length;
@@ -262,6 +281,7 @@ function Team({ people }: { people: Member[] }) {
   const v = useView();
   const q = useQuery();
   const p = usePeriod(q, v.today, 'this_week');
+  const now = useNow(60_000);
   const roleId = q.get('role');
   const personId = q.get('person');
   const show: Show = q.get('show') === 'out' ? 'out' : q.get('show') === 'all' ? 'all' : 'in';
@@ -273,7 +293,7 @@ function Team({ people }: { people: Member[] }) {
   // Every day in the period that has something, and every day that was owed a report and has nothing.
   const days = useMemo(() => {
     const ids = new Set(shownPeople.map((m) => m.userId));
-    const have = daysFor(v, p.range, ids);
+    const have = daysFor(v, p.range, ids, now);
     const seen = new Set(have.map((d) => dayKey(d.userId, d.date)));
     // Reports are owed from the first day one was handed in: before that nobody was asked for one.
     const first = v.workReports.reduce<ISODate | null>((min, r) => (r.submittedAt && (!min || r.date < min) ? r.date : min), null);
@@ -285,7 +305,7 @@ function Team({ people }: { people: Member[] }) {
     }
     const pos = (userId: ID) => v.role(v.member(userId)?.roleId)?.position ?? 99;
     return out.sort((a, b) => (a.date !== b.date ? (a.date < b.date ? 1 : -1) : pos(a.userId) - pos(b.userId) || v.name(a.userId).localeCompare(v.name(b.userId))));
-  }, [v, p.range, shownPeople]);
+  }, [v, p.range, shownPeople, now]);
 
   const handedIn = days.filter((d) => d.state === 'submitted');
   const notIn = days.filter((d) => d.state !== 'submitted');
@@ -466,6 +486,7 @@ function Team({ people }: { people: Member[] }) {
 function ReportDialog({ day, onClose }: { day: ReportDay | null; onClose: () => void }) {
   const v = useView();
   const q = useQuery();
+  const now = useNow(60_000);
   if (!day) return null;
   const m = v.member(day.userId);
   return (
@@ -498,6 +519,7 @@ function ReportDialog({ day, onClose }: { day: ReportDay | null; onClose: () => 
           <ul aria-label="Tasks worked on" className="flex flex-col rounded-kcard border border-line">
             {day.lines.map((l) => {
               const w = taskWords(v, l.taskId);
+              const timer = timerState(l, v.today);
               return (
                 <li key={l.id} className="flex items-start gap-3 border-b border-line2 px-3 py-2.5 last:border-b-0">
                   <Dot color={w.task ? (v.board(w.task.boardId)?.color ?? '#ccc') : '#ccc'} className="mt-1.5" />
@@ -512,7 +534,16 @@ function ReportDialog({ day, onClose }: { day: ReportDay | null; onClose: () => 
                     <div className="text-xs text-ink3">{w.sub}</div>
                     {l.note ? <div className="mt-1 text-sm text-ink2">{l.note}</div> : null}
                   </div>
-                  <span className="num flex-none font-semibold">{fmtDuration(l.minutes)}</span>
+                  {timer === 'running' ? (
+                    <Pill tone="ok" dot>
+                      Timer running
+                    </Pill>
+                  ) : timer === 'paused' ? (
+                    <Pill tone="warn">Paused</Pill>
+                  ) : timer === 'left' ? (
+                    <Pill tone="warn">Left running · counted to midnight</Pill>
+                  ) : null}
+                  <span className="num flex-none font-semibold">{fmtDuration(liveMinutes(l, now, v.tz))}</span>
                 </li>
               );
             })}

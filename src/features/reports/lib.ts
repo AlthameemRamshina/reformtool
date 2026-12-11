@@ -10,7 +10,7 @@ import { canSeeReports, mayLogTime } from '@/domain/access';
 import { GRAINS, reportDays, type Grain, type ReportDay } from '@/domain/reports';
 import { responsibleId } from '@/domain/tasks';
 import type { ID, ISODate, Member, Task } from '@/domain/types';
-import { addDays, dateOfTs, isISODate, presetRange, type DateRange, type RangePreset } from '@/lib/dates';
+import { addDays, dateOfTs, isISODate, presetRange, type DateRange, type RangePreset, type TS } from '@/lib/dates';
 import { sortBy } from '@/lib/util';
 import type { ComboOption } from '@/ui';
 
@@ -70,8 +70,9 @@ export function expectedOn(v: View, people: Member[], date: ISODate): Member[] {
 
 // ---------------------------------------------------------------- the days
 
-export function daysFor(v: View, range: DateRange, userIds?: ReadonlySet<ID>): ReportDay[] {
-  return reportDays({ reports: v.workReports, logs: v.timeLogs, me: v.me, tz: v.tz, range, userIds });
+/** The days in a range. With `now`, a timer that is running counts up to that moment. */
+export function daysFor(v: View, range: DateRange, userIds?: ReadonlySet<ID>, now?: TS): ReportDay[] {
+  return reportDays({ reports: v.workReports, logs: v.timeLogs, me: v.me, tz: v.tz, now, range, userIds });
 }
 
 /** The key that names one person's one day in the address. */

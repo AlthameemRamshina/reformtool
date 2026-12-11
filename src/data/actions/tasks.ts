@@ -11,6 +11,7 @@ import { isWebLink, newId, newToken } from '@/lib/util';
 import { now as clockNow } from '../clock';
 import { act, asSystem, type Ctx, type UserCtx } from '../ctx';
 import { store } from '../store';
+import { closeTimerAfterMove, dayChanged } from './timer';
 
 const link = (id: ID) => `/projects?task=${id}`;
 
@@ -208,6 +209,8 @@ function moveInner(c: Ctx, before: Task, to: Stage, opts: { changes?: boolean; n
     const title = opts.changes ? `Changes asked for: ${row.title}` : `Your turn: ${row.title}`;
     c.notify(res.handedTo, opts.changes ? 'review' : 'handoff', title, `${label(c, row)} is in ${to.name}${note ? ` — ${note}` : ''}`, link(row.id));
   }
+  // Finished, or someone else's turn now: the mover's own timer on it is closed.
+  closeTimerAfterMove(c, row, to.kind);
   return row;
 }
 
@@ -410,12 +413,6 @@ export const logTime = (id: ID, input: { date: ISODate; minutes: number; note?: 
     dayChanged(c, input.date);
     return row;
   });
-
-/** The person's report for a day, if it was handed in, says that the day's time has changed since. */
-function dayChanged(c: UserCtx, date: ISODate): void {
-  const report = c.all('workReports').find((r) => r.userId === c.me && r.date === date);
-  if (report?.submittedAt) c.set('workReports', report.id, { changedAt: c.now });
-}
 
 export const deleteTime = (logId: ID) =>
   act((c: UserCtx) => {

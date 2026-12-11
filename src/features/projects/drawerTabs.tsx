@@ -8,10 +8,12 @@ import { Copy, ExternalLink, Send, Trash2 } from 'lucide-react';
 import { isRemote, useAct, useNow, useView } from '@/data';
 import { addFileLink, addTaskComment, deleteTaskComment, deleteTime, logTime, recordApproval, removeFileLink, sendForApproval } from '@/data/actions';
 import { canEditClient, canEditTask, canSeeTime, mayLogTime } from '@/domain/access';
+import { liveMinutes, timerState } from '@/domain/timer';
 import type { FileLink, ISODate, Task, TaskEvent } from '@/domain/types';
 import { fmtDate, fmtDayMonth, fmtDuration, fmtRelative, plural } from '@/lib/dates';
 import { sortBy } from '@/lib/util';
 import { fmtStamp, timeAgo } from '@/lib/when';
+import { TimerPanel } from '@/widgets/TaskTimer';
 import { Avatar, Banner, Button, confirm, DateInput, DurationInput, EmptyState, Field, IconButton, Input, Meter, Pill, SectionLabel, Select, Textarea, Timeline, toast, type TimelineItem } from '@/ui';
 
 // ---------------------------------------------------------------- comments
@@ -86,6 +88,8 @@ export function canLogTime(v: ReturnType<typeof useView>, task: Task): boolean {
 export function TimeTab({ task }: { task: Task }) {
   const v = useView();
   const run = useAct();
+  // A timer that is running has counted time its entry does not hold yet: the figures here count it.
+  const now = useNow(30_000);
   const [date, setDate] = useState<ISODate>(v.today);
   const [minutes, setMinutes] = useState<number | null>(null);
   const [note, setNote] = useState('');
@@ -98,7 +102,7 @@ export function TimeTab({ task }: { task: Task }) {
       ),
     [v, task],
   );
-  const total = logs.reduce((n, l) => n + l.minutes, 0);
+  const total = logs.reduce((n, l) => n + liveMinutes(l, now, v.tz), 0);
   const estimate = task.steps.reduce((n, s) => n + s.estimateMin, 0) || task.estimateMin;
   const everyone = canSeeTime(v.access, '', task);
   const mayLog = canLogTime(v, task);
@@ -125,6 +129,7 @@ export function TimeTab({ task }: { task: Task }) {
           </div>
         ) : null}
       </div>
+      <TimerPanel task={task} />
       {mayLog ? (
         <div className="grid grid-cols-[150px_110px_1fr_auto] items-end gap-2">
           <Field label="Day">
@@ -147,6 +152,7 @@ export function TimeTab({ task }: { task: Task }) {
         <ul className="flex flex-col divide-y divide-line">
           {logs.map((l) => {
             const p = v.person(l.userId);
+            const timer = timerState(l, v.today);
             return (
               <li key={l.id} className="flex items-center gap-2.5 py-2 text-base">
                 <Avatar size="sm" name={p?.name ?? null} tone={p?.tone} title="" />
@@ -157,8 +163,17 @@ export function TimeTab({ task }: { task: Task }) {
                     {l.note ? ` · ${l.note}` : ''}
                   </span>
                 </span>
-                <b className="num font-semibold">{fmtDuration(l.minutes)}</b>
-                {l.userId === v.me ? <IconButton icon={Trash2} label={`Remove your ${fmtDuration(l.minutes)} entry`} size="xs" variant="ghost" onClick={() => void run(() => deleteTime(l.id), 'Time entry removed')} /> : null}
+                {timer === 'running' ? (
+                  <Pill tone="ok" dot>
+                    Running
+                  </Pill>
+                ) : timer === 'paused' ? (
+                  <Pill tone="warn">Paused</Pill>
+                ) : timer === 'left' ? (
+                  <Pill tone="warn">Left running</Pill>
+                ) : null}
+                <b className="num font-semibold">{fmtDuration(liveMinutes(l, now, v.tz))}</b>
+                {l.userId === v.me ? <IconButton icon={Trash2} label={`Remove your ${fmtDuration(liveMinutes(l, now, v.tz))} entry`} size="xs" variant="ghost" onClick={() => void run(() => deleteTime(l.id), 'Time entry removed')} /> : null}
               </li>
             );
           })}

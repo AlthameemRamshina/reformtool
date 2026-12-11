@@ -5,7 +5,8 @@
  * for the day, so a task's hours and a report are the same entries; what was on no task
  * (`other`) and the remarks are the report's own. Everything here is counted, never stored.
  */
-import { addDays, dateOfTs, diffDays, endOfWeek, fmtDate, fmtDayMonth, fmtMonth, fmtWeekdayDate, monthEnd, monthKey, monthStart, startOfWeek, type DateRange } from '@/lib/dates';
+import { addDays, dateOfTs, diffDays, endOfWeek, fmtDate, fmtDayMonth, fmtMonth, fmtWeekdayDate, monthEnd, monthKey, monthStart, startOfWeek, type DateRange, type TS } from '@/lib/dates';
+import { liveMinutes, timerState } from './timer';
 import type { ID, ISODate, OtherWork, TimeLog, WorkReport } from './types';
 
 /** No day holds more than this. */
@@ -27,6 +28,8 @@ export interface ReportDay {
   minutes: number;
   /** How many different tasks the time went on. */
   tasks: number;
+  /** Lines whose timer is running at the moment the day was read. Their time so far is in the totals. */
+  running: number;
   state: ReportState;
   /** Days between the day and the day it was handed in: 0 on the day itself. Null when it was not handed in. */
   lateDays: number | null;
@@ -34,9 +37,11 @@ export interface ReportDay {
 
 export const dayKey = (userId: ID, date: ISODate): string => `${userId}|${date}`;
 
-function dayOf(userId: ID, date: ISODate, report: WorkReport | null, lines: TimeLog[], me: ID, tz: string): ReportDay {
+function dayOf(userId: ID, date: ISODate, report: WorkReport | null, lines: TimeLog[], me: ID, tz: string, now: TS | undefined): ReportDay {
   const other = report?.other ?? [];
-  const taskMinutes = lines.reduce((n, l) => n + l.minutes, 0);
+  // A timer that is running, or was left running, has counted time its entry does not hold yet.
+  const taskMinutes = lines.reduce((n, l) => n + (now ? liveMinutes(l, now, tz) : l.minutes), 0);
+  const today = now ? dateOfTs(now, tz) : null;
   const otherMinutes = other.reduce((n, o) => n + o.minutes, 0);
   const state: ReportState = report?.submittedAt ? 'submitted' : report && userId === me ? 'draft' : 'none';
   return {
@@ -49,6 +54,7 @@ function dayOf(userId: ID, date: ISODate, report: WorkReport | null, lines: Time
     otherMinutes,
     minutes: taskMinutes + otherMinutes,
     tasks: new Set(lines.map((l) => l.taskId)).size,
+    running: today ? lines.filter((l) => timerState(l, today) === 'running').length : 0,
     state,
     lateDays: report?.submittedAt ? Math.max(0, diffDays(dateOfTs(report.submittedAt, tz), date)) : null,
   };
@@ -60,6 +66,8 @@ export interface DaysInput {
   /** The viewer: a draft is a draft only to its writer. */
   me: ID;
   tz: string;
+  /** The moment the days are read at. With it, a running timer's time so far is counted; without it, only what is settled. */
+  now?: TS;
   range: DateRange;
   /** Only these people. Everyone when absent. */
   userIds?: ReadonlySet<ID>;
@@ -85,20 +93,20 @@ export function reportDays(input: DaysInput): ReportDay[] {
   const out: ReportDay[] = [];
   for (const k of new Set([...reports.keys(), ...lines.keys()])) {
     const [userId, date] = k.split('|') as [ID, ISODate];
-    out.push(dayOf(userId, date, reports.get(k) ?? null, lines.get(k) ?? [], me, tz));
+    out.push(dayOf(userId, date, reports.get(k) ?? null, lines.get(k) ?? [], me, tz, input.now));
   }
   return out.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : a.userId < b.userId ? -1 : 1));
 }
 
 /** A day with nothing on it: no time, no report. For a day that was owed a report and has none. */
 export function blankDay(userId: ID, date: ISODate): ReportDay {
-  return { userId, date, report: null, lines: [], other: [], taskMinutes: 0, otherMinutes: 0, minutes: 0, tasks: 0, state: 'none', lateDays: null };
+  return { userId, date, report: null, lines: [], other: [], taskMinutes: 0, otherMinutes: 0, minutes: 0, tasks: 0, running: 0, state: 'none', lateDays: null };
 }
 
 /** One person's one day, whether or not anything is written for it yet. */
 export function reportDay(input: Omit<DaysInput, 'range' | 'userIds'>, userId: ID, date: ISODate): ReportDay {
   const report = input.reports.find((r) => r.userId === userId && r.date === date) ?? null;
-  return dayOf(userId, date, report, input.logs.filter((l) => l.userId === userId && l.date === date), input.me, input.tz);
+  return dayOf(userId, date, report, input.logs.filter((l) => l.userId === userId && l.date === date), input.me, input.tz, input.now);
 }
 
 // ---------------------------------------------------------------- by week and by month

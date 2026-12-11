@@ -6,6 +6,7 @@
  */
 import { mayLogTime } from '@/domain/access';
 import { DAY_LIMIT_MIN } from '@/domain/reports';
+import { liveMinutes, timerState } from '@/domain/timer';
 import type { ID, ISODate, OtherWork, WorkReport } from '@/domain/types';
 import { fmtDuration, isISODate } from '@/lib/dates';
 import { newId } from '@/lib/util';
@@ -32,6 +33,10 @@ const whole = (minutes: number) => Math.round(minutes);
  * time on tasks: an entry of that day which is not among them is removed. All of it is saved
  * or none of it. A report that was handed in stays handed in; changing it afterwards is
  * allowed and is marked on it.
+ *
+ * A line whose timer is running keeps its own time: only its remark can change until the timer
+ * is paused or stopped, and a day is not handed in while one is still counting. A timer left on
+ * from a day that is over is closed by saving that day, at the time the line says.
  */
 export const saveReport = (date: ISODate, input: ReportInput, opts: { submit?: boolean } = {}) =>
   act((c: UserCtx): WorkReport => {
@@ -42,13 +47,18 @@ export const saveReport = (date: ISODate, input: ReportInput, opts: { submit?: b
     const byId = new Map(existing.map((l) => [l.id, l]));
     const kept = new Set<ID>();
     let total = 0;
+    const running = (id: ID | undefined) => {
+      const l = id ? byId.get(id) : undefined;
+      return l && timerState(l, c.today) === 'running' ? l : undefined;
+    };
     for (const line of input.lines) {
-      if (!(line.minutes > 0) || line.minutes > DAY_LIMIT_MIN) c.invalid('Enter the time spent on each task, up to 24 hours.');
-      total += whole(line.minutes);
       if (line.id) {
         if (!byId.has(line.id) || kept.has(line.id)) c.conflict('This day’s time has changed since you opened it. It has been brought up to date: check it and save again.');
         kept.add(line.id);
       }
+      const going = running(line.id);
+      if (!going && (!(line.minutes > 0) || line.minutes > DAY_LIMIT_MIN)) c.invalid('Enter the time spent on each task, up to 24 hours.');
+      total += going ? liveMinutes(going, c.now, c.tz) : whole(line.minutes);
     }
     const other: OtherWork[] = input.other.map((o) => {
       const what = o.what.trim();
@@ -60,6 +70,11 @@ export const saveReport = (date: ISODate, input: ReportInput, opts: { submit?: b
     if (total > DAY_LIMIT_MIN) c.invalid(`A day has 24 hours, and this adds up to ${fmtDuration(total)}.`);
     const remarks = (input.remarks ?? '').trim();
     if (opts.submit && input.lines.length + other.length === 0 && !remarks) c.invalid('There is nothing to hand in yet. Add the work you did, or a remark.');
+    const report = c.all('workReports').find((r) => r.userId === c.me && r.date === date);
+    if (opts.submit && !report?.submittedAt) {
+      const going = input.lines.map((l) => running(l.id)).find((l) => l != null);
+      if (going) c.invalid(`The timer is still running on “${c.find('tasks', going.taskId)?.title ?? 'a task'}”. Pause or stop it, then hand the report in.`);
+    }
 
     // ---- the day's time on tasks
     let changed = false;
@@ -69,14 +84,25 @@ export const saveReport = (date: ISODate, input: ReportInput, opts: { submit?: b
       changed = true;
     }
     for (const line of input.lines) {
-      const minutes = whole(line.minutes);
       const note = (line.note ?? '').trim();
       const was = line.id ? byId.get(line.id) : undefined;
-      if (was && was.taskId === line.taskId && was.minutes === minutes && was.note === note) continue;
-      // A line that is new or different has to be one the person may log today: they may have left the task since.
-      const task = c.get('tasks', line.taskId, 'task');
-      c.check(mayLogTime(c.acc, task), `You can report time on tasks you are on, and “${task.title}” is not one of them now. Add it under other work, or ask to be made a helper on it.`);
-      if (was) c.set('timeLogs', was.id, { taskId: line.taskId, minutes, note });
+      if (was && running(was.id)) {
+        if (was.note !== note) {
+          c.set('timeLogs', was.id, { note });
+          changed = true;
+        }
+        continue;
+      }
+      const minutes = whole(line.minutes);
+      // A timer still marked on an entry whose day is over is closed here: the line's time is what the person says it was.
+      const closes = was?.timer != null && timerState(was, c.today) !== 'paused';
+      if (was && was.taskId === line.taskId && was.minutes === minutes && was.note === note && !closes) continue;
+      // Putting time on a task, new or moved from another, takes being on it today. An entry of one's own stays one's own to correct.
+      if (!was || was.taskId !== line.taskId) {
+        const task = c.get('tasks', line.taskId, 'task');
+        c.check(mayLogTime(c.acc, task), `You can report time on tasks you are on, and “${task.title}” is not one of them now. Add it under other work, or ask to be made a helper on it.`);
+      }
+      if (was) c.set('timeLogs', was.id, { taskId: line.taskId, minutes, note, ...(closes ? { timer: null } : {}) });
       else {
         c.add('timeLogs', { taskId: line.taskId, userId: c.me, date, minutes, note, at: c.now });
         c.add('taskEvents', { taskId: line.taskId, at: c.now, actorId: c.me, kind: 'time', text: `${c.name(c.me)} logged ${minutes} min` });
@@ -85,7 +111,6 @@ export const saveReport = (date: ISODate, input: ReportInput, opts: { submit?: b
     }
 
     // ---- the report itself
-    const report = c.all('workReports').find((r) => r.userId === c.me && r.date === date);
     if (!report) {
       return c.add('workReports', { userId: c.me, date, other, remarks, submittedAt: opts.submit ? c.now : null, changedAt: null, createdAt: c.now });
     }

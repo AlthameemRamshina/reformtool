@@ -10,6 +10,7 @@ import type { ID, ISODate, Task } from '@/domain/types';
 import { addDays, dateOfTs, fmtDayMonth, fmtDuration, fmtTime, fmtWeekdayDay, monthName, plural } from '@/lib/dates';
 import { cn, sortBy } from '@/lib/util';
 import { useOpenTask } from '@/shell/drawers';
+import { RowTimer } from '@/widgets/TaskTimer';
 import { Avatar, BoardChip, Button, Combobox, DateInput, Dialog, DueChip, DurationInput, Field, Icon, IconButton, Input, ListRow, Meter, Pill, promptText, type ComboOption, type PillTone } from '@/ui';
 import { loadWords, nextActions, turnStep, type DayCell, type NextAction, type ShootRow, type TaskRow } from './lib';
 
@@ -149,6 +150,7 @@ export function TaskLine({ row, rounds, onLog, showDay }: TaskLineProps) {
       <span className="num w-[52px] flex-none text-right text-sm text-ink2" title="Estimate for this step">
         {row.minutes > 0 ? fmtDuration(row.minutes) : '—'}
       </span>
+      {done ? null : <RowTimer task={t} />}
       {onLog ? (
         <span className="flex flex-none" onClick={(e) => e.stopPropagation()}>
           <IconButton icon={Timer} label={`Log time on ${t.title}`} variant="ghost" size="xs" tooltip={false} onClick={() => onLog(t.id)} />

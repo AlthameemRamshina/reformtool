@@ -6,7 +6,7 @@
  * database hands a person has to build exactly the View the in-browser store builds for them:
  * the same tasks, the same clients, the same blanks where they may not look.
  */
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { PGlite } from '@electric-sql/pglite';
 import { setNowForTests } from '@/data/clock';
 import { buildSeed, SEED } from '@/data/seed';
@@ -15,8 +15,9 @@ import { emptyTables, store } from '@/data/store';
 import { buildView, type View } from '@/data/view';
 import type { ID, Tables } from '@/domain/types';
 import { as, openDb, seedDb } from '@/test/pg';
-import { addTaskComment, createClient, createMonth, createTask, deleteBoard, invitePerson, logTime, moveTask, savePlan, saveReport, setBoardPeople, setPersonAccess, updateClient } from '@/data/actions';
+import { addTaskComment, assignTask, createClient, createMonth, createTask, deleteBoard, invitePerson, logTime, moveTask, pauseTimer, savePlan, saveReport, setBoardPeople, setPersonAccess, startTimer, stopTimer, updateClient } from '@/data/actions';
 import { planFor } from '@/domain/plans';
+import { responsibleId } from '@/domain/tasks';
 import { RepoError } from '@/domain/types';
 import { authIdOf, giveSignIn, stored } from '@/test/pg';
 import { refresh, settled, start, stop } from './sync';
@@ -511,5 +512,81 @@ describe('daily work reports', () => {
     expect(plain(got.workReports)).toEqual(plain(want.workReports));
     await enter(OWNER);
     await setPersonAccess('u_liya', { custom: {} });
+  });
+});
+
+describe('the timer on a task', () => {
+  const rev = async (id: string) => (await db.query<{ rev: number }>(`select rev from app.time_logs where id = $1`, [id])).rows[0]!.rev;
+  const kept = async (id: string) => (await stored(db, 'timeLogs')).find((l) => l.id === id);
+  const later = (minutes: number) => setNowForTests(new Date(Date.parse(NOW) + minutes * 60_000).toISOString());
+  /** An open task that is her turn, with none of her time on it today. `only` asks for one she would be off altogether if her one stage were given away. */
+  const taskOf = (userId: ID, only = false) =>
+    tables().tasks.find(
+      (t) =>
+        t.tenantId === REFORM &&
+        !t.cancelledAt &&
+        !t.completedAt &&
+        responsibleId(t, tables().stages.find((s) => s.id === t.stageId)?.kind) === userId &&
+        !tables().timeLogs.some((l) => l.userId === userId && l.taskId === t.id && l.date === TODAY) &&
+        (!only || (t.steps.filter((s) => s.userId === userId).length === 1 && !t.helperIds.includes(userId) && t.createdBy !== userId)),
+    )!;
+  // The clock was pinned when this file began, and real seconds have passed since: pin it again, so a minute counted is a whole one.
+  beforeEach(() => setNowForTests(NOW));
+  afterEach(() => setNowForTests(NOW));
+
+  it('start, pause and stop are saved on the person’s own entry, and whoever reads their time is handed it while it runs', async () => {
+    await enter('u_anjali');
+    const task = taskOf('u_anjali');
+    const started = await startTimer(task.id);
+    expect(await kept(started.id)).toMatchObject({ userId: 'u_anjali', taskId: task.id, date: TODAY, minutes: 0, timer: { state: 'running' } });
+
+    // The founder reads everyone's time: the entry is there while it is still counting.
+    stop();
+    await enter(OWNER);
+    expect(tables().timeLogs.find((l) => l.id === started.id)?.timer).toMatchObject({ state: 'running' });
+
+    stop();
+    await enter('u_anjali');
+    later(40);
+    await pauseTimer(started.id);
+    expect(await kept(started.id)).toMatchObject({ minutes: 40, timer: { state: 'paused' } });
+    later(50);
+    await startTimer(task.id);
+    later(65);
+    await stopTimer(started.id);
+    expect(await kept(started.id)).toMatchObject({ minutes: 55, timer: null });
+    expect((await stored(db, 'taskEvents')).some((e) => e.taskId === task.id && e.kind === 'time' && e.text.endsWith('stopped the timer · 55m today'))).toBe(true);
+  });
+
+  it('an entry is changed only by the person whose time it is, whatever their browser sends', async () => {
+    const hers = (await stored(db, 'timeLogs')).find((l) => l.tenantId === REFORM && l.userId === 'u_anjali')!;
+    // The founder may edit every task, and still cannot take an entry over by writing their own name on it, or change it in hers.
+    const owner = await enter(OWNER);
+    await expect(owner.push([{ t: 'timeLogs', op: 'put', tenant: REFORM, id: hers.id, data: { ...hers, userId: OWNER }, rev: await rev(hers.id) }])).rejects.toMatchObject({ code: 'forbidden', message: 'A time entry is changed only by the person whose time it is.' });
+    await expect(owner.push([{ t: 'timeLogs', op: 'put', tenant: REFORM, id: hers.id, data: { ...hers, minutes: 1 }, rev: await rev(hers.id) }])).rejects.toMatchObject({ code: 'forbidden' });
+    expect(await kept(hers.id)).toEqual(hers);
+  });
+
+  it('someone taken off a task can still stop the timer they had running on it, and puts no new time there', async () => {
+    await enter('u_anjali');
+    const task = taskOf('u_anjali', true);
+    const started = await startTimer(task.id);
+    stop();
+    await enter(OWNER);
+    await assignTask(task.id, task.steps.find((s) => s.userId === 'u_anjali')!.stageId, 'u_liya');
+    stop();
+
+    const link = await enter('u_anjali');
+    later(30);
+    await stopTimer(started.id);
+    const closed = (await kept(started.id))!;
+    expect(closed).toMatchObject({ minutes: 30, timer: null });
+    // The entry is hers to correct. New time on that task is not hers to add, nor is an entry of hers moved onto it.
+    await expect(link.push([{ t: 'timeLogs', op: 'put', tenant: REFORM, id: closed.id, data: { ...closed, minutes: 20 }, rev: await rev(closed.id) }])).resolves.toBeTruthy();
+    await expect(link.push([{ t: 'timeLogs', op: 'put', tenant: REFORM, id: 'tl_forged', data: { ...closed, id: 'tl_forged', minutes: 10 } }])).rejects.toMatchObject({ code: 'forbidden', message: 'You can log time on tasks you are on.' });
+    const other = (await stored(db, 'timeLogs')).find((l) => l.tenantId === REFORM && l.userId === 'u_anjali' && l.taskId !== task.id)!;
+    await expect(link.push([{ t: 'timeLogs', op: 'put', tenant: REFORM, id: other.id, data: { ...other, taskId: task.id }, rev: await rev(other.id) }])).rejects.toMatchObject({ code: 'forbidden', message: 'You can log time on tasks you are on.' });
+    expect((await kept(closed.id))!.minutes).toBe(20);
+    expect(await kept('tl_forged')).toBeUndefined();
   });
 });

@@ -2,6 +2,7 @@ export * from './clients';
 export * from './leads';
 export * from './tasks';
 export * from './reports';
+export { pauseTimer, startTimer, stopTimer } from './timer';
 export * from './production';
 export * from './hr';
 export * from './access';

@@ -9,13 +9,15 @@
  */
 import { useMemo, useState, type ReactNode } from 'react';
 import { CalendarClock, Timer } from 'lucide-react';
-import { useAct, useView, type View } from '@/data';
+import { useAct, useNow, useView, type View } from '@/data';
 import { scheduleStep } from '@/data/actions';
+import { liveMinutes } from '@/domain/timer';
 import type { ID, ISODate } from '@/domain/types';
 import { fmtDuration, fmtLong, fmtMonth, fmtRange, fmtRelative, fmtWeekdayDate, fmtWeekdayDay, maxDate, minDate, monthEnd, plural, startOfWeek, addDays } from '@/lib/dates';
 import { cn } from '@/lib/util';
 import { useQuery } from '@/shell/params';
 import { SaveViewButton } from '@/shell/views';
+import { LeftTimerNotice, timersFor } from '@/widgets/TaskTimer';
 import { Banner, Button, Card, CardHeader, Collapsible, EmptyState, FilterChip, GroupHeader, Meter, NoAccess, PageHeader, Progress, Segmented, Spacer, Toolbar } from '@/ui';
 import { loadWords, myWork, type DayCell, type DaySection, type MyWork as Model, type Range, type WorkRow } from './lib';
 import { LoadLine, LoadWord, LogTimeDialog, ShootLine, TaskLine, useLoggable, type LogTarget } from './parts';
@@ -97,7 +99,13 @@ function Figure({ label, value, sub, children, className }: { label: string; val
 }
 
 function Strip({ m }: { m: Model }) {
+  const v = useView();
+  const now = useNow(30_000);
   const cell = m.todayCell;
+  // What a running timer has counted since it was started is not on its entry yet: it is time logged all the same.
+  const timing = timersFor(v).running;
+  const counting = timing.reduce((n, l) => n + liveMinutes(l, now, v.tz) - l.minutes, 0);
+  const today = m.logged.today + counting;
   return (
     <Card pad={false} className="grid flex-none grid-cols-[minmax(0,1.5fr)_repeat(4,minmax(0,1fr))] divide-x divide-line py-3.5" aria-label="Today at a glance" role="group">
       <Figure
@@ -120,8 +128,8 @@ function Strip({ m }: { m: Model }) {
           </span>
         ) : null}
       </Figure>
-      <Figure label="Logged today" value={fmtDuration(m.logged.today)} sub={m.logged.today ? 'time you have logged' : 'nothing logged yet'} />
-      <Figure label="Logged this week" value={fmtDuration(m.logged.week)} sub="Monday to today" />
+      <Figure label="Logged today" value={fmtDuration(today)} sub={timing.length ? 'with the timer that is running' : today ? 'time you have logged' : 'nothing logged yet'} />
+      <Figure label="Logged this week" value={fmtDuration(m.logged.week + counting)} sub="Monday to today" />
       <Figure label="Done this week" value={m.doneThisWeek} sub={m.doneThisWeek === 1 ? 'step finished' : 'steps finished'} />
       <Figure label="Handed to you today" value={m.handed.length} sub={m.handed.length ? 'marked “New today” below' : 'nothing new yet'} />
     </Card>
@@ -291,6 +299,7 @@ function Page() {
       </Toolbar>
 
       <Strip m={m} />
+      <LeftTimerNotice />
       <OverToday m={m} v={v} />
 
       <div className="grid flex-none grid-cols-[minmax(0,1fr)_300px] items-start gap-4">

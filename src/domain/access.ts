@@ -6,8 +6,9 @@
  * same functions to decide which actions to show. A list, its counts and its export all
  * go through one predicate, so they cannot disagree.
  */
-import type { Client, Expense, ID, Invoice, Lead, Member, Quotation, Session, Stage, Task } from './types';
+import type { Client, Expense, ID, Invoice, Lead, Member, Quotation, Session, Stage, StageKind, Task } from './types';
 import { can, scopeOf, type PermissionKey, type Scope } from './permissions';
+import { responsibleId } from './tasks';
 
 export interface AccessCtx {
   s: Session;
@@ -187,6 +188,16 @@ export function canSeeWorkload(ctx: AccessCtx, m: Member): boolean {
 /** Time goes on a task from someone who works it, owns one of its stages or helps on it. */
 export function mayLogTime(ctx: AccessCtx, t: Task): boolean {
   return canEditTask(ctx, t) || t.steps.some((s) => s.userId === ctx.me) || t.helperIds.includes(ctx.me);
+}
+
+/**
+ * The timer on a task is for the people its card shows: whoever has it now, and whoever helps
+ * on it, while the task is open. `kind` is the kind of the stage it is in. Someone whose stage
+ * is over, or still to come, types their time in like anyone else who may log it.
+ */
+export function mayRunTimer(ctx: AccessCtx, t: Task, kind: StageKind | undefined): boolean {
+  if (t.cancelledAt || t.completedAt) return false;
+  return responsibleId(t, kind) === ctx.me || t.helperIds.includes(ctx.me);
 }
 
 /** A person's own time is always theirs to see: it is what their day's report is made of. */

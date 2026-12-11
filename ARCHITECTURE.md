@@ -286,6 +286,27 @@ Rules the actions enforce, whatever a screen offers:
   the task now and then its helpers as initials (one letter for one name, two for a first and
   last name), and names them, and whoever holds its other stages, when pointed at. The list
   view says "with …" under the person.
+- **The timer is a state of a time entry, not a record of its own.** `TimeLog.timer` is
+  `running` since a moment or `paused`; absent, the entry is settled. Start (`startTimer`) puts
+  an entry on the person's day, or picks up the one they already have for that task today, so
+  a task has one line a day however often its timer is stopped and started; pause and stop
+  settle the stretch counted into `minutes`. While it runs, `minutes` hold only what was
+  settled before: every screen that shows time reads it through `liveMinutes` / `liveSeconds`
+  (`domain/timer.ts`), and `reportDays` counts it when given `now`. So the task's Time tab, the
+  day's report and the timer cannot disagree, and what a person corrects in their report is
+  the timer's own time. The rules: one timer runs at a time (starting another pauses the
+  first); it is for whoever has the task now and the people helping on it, the people the card
+  shows (`mayRunTimer`), while pause and stop are always open to whoever's timer it is; a move
+  after which the task is no longer the mover's to time closes their own timer on it
+  (`closeTimerAfterMove`), and nobody else's; a stop under a minute with nothing written keeps
+  nothing. A timer belongs to its entry's day: one left running overnight counts to that day's
+  end and no further, reads as `left` (`timerState`), and is closed by the next timer the
+  person starts or by saving that day's report at the time they say it took. A day is not
+  handed in while a timer on it is still counting, and a running line's time is not typed
+  over (`saveReport`). `widgets/TaskTimer.tsx` draws it everywhere from the same entry
+  (`timersOf`): the foot of a kanban card, a row of My work, the Time tab, a line of today's
+  report, the top bar while one runs, and, for whoever is handed that person's time, a pill on
+  the card saying it is being timed now.
 - **The Work dashboard counts from the task lists' own readings.** `workDash` in
   `features/dashboard/workCalc.ts`: each open task is in one stage kind and on one row, the row
   of whoever's turn it is (`holderOf`; scheduled and finished work goes to whoever made it),
@@ -392,6 +413,10 @@ Shared across modules:
 - `features/projects/NewTaskDialog` — `({ open, onOpenChange, defaults?, lockClient?, onCreated? })`.
 - `widgets/AssigneePicker` — a person picker sorted by free time on the day, flagging leave
   and overload and who has worked for the client. `assignees(v, ctx)` gives the raw list.
+- `widgets/TaskTimer` — the timer on a task: `CardTimer`, `RowTimer`, `TimerPanel`, the bare
+  `TimerButtons` with `useTaskTimer(task, entry?)`, `Ticking` (a running entry's clock),
+  `WorkingNow` (someone else is timing this) and `LeftTimerNotice`. `timersFor(v)` is every
+  timer the viewer needs to know of, worked out once per view.
 - `shell/views` — `<SaveViewButton />` saves the page's filters as a favourite view. A list
   that wants its views counted in the sidebar exports `counters` from its `filter.ts`
   (`{ '/leads': (v, params, now) => number }`, no React in that file) and
@@ -440,6 +465,8 @@ exact input types.
   `decideApprovalByToken`
 - **reports.ts** — `saveReport(date, { lines, other, remarks }, { submit })`: a day's work report, as a
   draft or handed in. The lines are the whole of the day's time on tasks
+- **timer.ts** — `startTimer(taskId)` `pauseTimer(logId)` `stopTimer(logId)` (null when under a
+  minute was counted and nothing kept)
 - **production.ts** — `saveShoot` `setShootStatus` `saveMediaContact` `archiveMediaContact`
 - **hr.ts** — attendance `checkIn` `checkOut` `regulariseAttendance` `removeAttendance` ·
   leave `requestLeave` `decideLeave` `cancelLeave` `adjustLeave` `removeLeaveAdjustment` ·
@@ -502,7 +529,9 @@ switched on yet". Live since 7 December 2026: the daily work reports (migration
 `20261206010000_work_reports.sql`, applied that day before the code was pushed, since the app
 saves reports to a table the database must already have) and the Work dashboard, which needed
 no migration. A later migration goes out the same way: `scripts/with-env.sh supabase db push`
-first, then the push.
+first, then the push. Live since 11 December 2026: the timer on tasks (migration
+`20261211000000_own_time_entries.sql`, applied that day before the code was pushed: without
+it someone taken off a task while their timer runs could not stop it).
 
 **Two builds, one codebase.** `isRemote()` (`data/remote/config.ts`) is true only in a build
 made with `VITE_BACKEND=supabase` (`npm run build:live`). `isLive(path)` says whether a page
@@ -563,6 +592,12 @@ commit is sent on.
   `app.may_write` again with the rule for a report: only its writer, it stays with its day, and
   once handed in it is neither taken back nor removed. A migration that changes `may_write`
   restates the whole function.
+- `…_own_time_entries.sql` makes a person's time entries their own, which the timer needs: an
+  entry is changed only by the person whose time it is (before, anyone on the task could take
+  one over by writing their name on it); an entry that stays on its task is its person's to
+  change, also after they have left the task, so a timer can always be stopped and logged time
+  corrected; putting time on a task, new or moved there, still takes being on it. The timer
+  itself needs no column: it is a field of the entry's own row.
 - `data/remote/sync.ts` is the link. `start(transport)` loads the person's rows into the
   store; from then on each commit's added, changed and removed rows go to `push` in order,
   one at a time. The screen changes at once and `act()` waits for the database, so "Saved"
@@ -627,7 +662,8 @@ through the API does. `data/remote/sync.test.ts` proves that every sample person
 tenants is handed exactly the View the in-browser store builds for them, and that the walls
 hold, and walks a new client from its work period and deliverables to the month's tasks on
 their boards; and writes a day's report, reads it as its writer, the owner, a lead and a stranger, and tries
-every forged change to one; `signins.test.ts` covers the owner's sign-in functions with real password
+every forged change to one; and runs a timer through start, pause and stop, tries to take over someone's
+entry, and stops a timer after its owner was taken off the task; `signins.test.ts` covers the owner's sign-in functions with real password
 hashing; `live.test.ts` covers arriving, sign-in, sign-out, the monthly run and the navigation;
 `starting.test.ts` loads Reform's real rows the way `seed` does; `supabase.test.ts` runs the
 real Supabase library against a stood-in network; `shell/signin-live.test.tsx` walks the

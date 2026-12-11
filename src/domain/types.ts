@@ -560,9 +560,16 @@ export interface TimeLog extends Row {
   taskId: ID;
   userId: ID;
   date: ISODate;
+  /** The time that is settled. While the timer runs, the stretch since it was started is counted on top (`domain/timer.ts`). */
   minutes: number;
   note: string;
   at: TS;
+  /**
+   * The timer on this entry, while it has one going. `running`: counting since `since`.
+   * `paused`: set aside at `since`, to be picked up again. Absent or null on an entry that was
+   * typed in, or whose timer was stopped. A timer belongs to the day its entry is for.
+   */
+  timer?: { state: 'running' | 'paused'; since: TS } | null;
 }
 
 /** Work that is on no task, written into a day's report: a meeting, a client call, a recce. */

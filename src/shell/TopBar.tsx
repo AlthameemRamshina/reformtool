@@ -11,6 +11,7 @@ import type { Notification } from '@/domain/types';
 import { fmtPhone, matches } from '@/lib/util';
 import { fmtClock, timeAgo } from '@/lib/when';
 import { cn } from '@/lib/util';
+import { Ticking, TimerButtons, timersFor, useTaskTimer } from '@/widgets/TaskTimer';
 import { Button, EmptyState, Icon, IconButton, Kbd, LinkButton, Menu, PageHeaderSlot, Popover, Tooltip } from '@/ui';
 import { useOpenLead, useOpenTask } from './drawers';
 import { visibleNav } from './nav';
@@ -287,6 +288,34 @@ function CheckInButton() {
   );
 }
 
+// ---------------------------------------------------------------- the timer that is running
+
+/**
+ * A timer is started on a card and then the work is somewhere else for an hour. Wherever the
+ * person comes back to, it is here: what it is on, how long it has run, and pause and stop.
+ */
+function RunningTimer() {
+  const v = useView();
+  const openTask = useOpenTask();
+  const entry = timersFor(v).running[0];
+  const task = entry ? (v.tasks.find((t) => t.id === entry.taskId) ?? null) : null;
+  const t = useTaskTimer(task, entry);
+  if (!entry) return null;
+  const title = task?.title ?? 'a task you can no longer open';
+  return (
+    <div role="group" aria-label="Timer running" className="flex h-[38px] flex-none items-center gap-1 rounded-btn bg-mint pr-1 pl-3 text-green-d">
+      <Tooltip label={`Timing “${title}”`}>
+        <button type="button" disabled={!task} onClick={() => task && openTask(task.id)} className="flex items-center gap-2 text-sm font-semibold">
+          <span aria-hidden="true" className="size-1.5 flex-none animate-[ui-pulse_1.4s_ease-in-out_infinite] rounded-full bg-green" />
+          <Ticking entry={entry} />
+          <span className="max-w-[150px] truncate font-medium">{title}</span>
+        </button>
+      </Tooltip>
+      <TimerButtons t={t} title={title} />
+    </div>
+  );
+}
+
 // ---------------------------------------------------------------- notifications
 
 const NOTE_ICON: Record<Notification['type'], LucideIcon> = {
@@ -365,6 +394,7 @@ export function TopBar() {
       <PageHeaderSlot part="title" />
       <GlobalSearch />
       <PageHeaderSlot part="actions" />
+      <RunningTimer />
       {isLive('/hr/attendance') ? <CheckInButton /> : null}
       <Notifications />
     </header>

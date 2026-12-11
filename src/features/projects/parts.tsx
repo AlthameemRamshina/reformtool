@@ -15,6 +15,7 @@ import type { ID, MonthKey, Stage, StageKind, Task, TaskStep } from '@/domain/ty
 import { addMonths, fmtMonth, fmtMonthShort, monthName } from '@/lib/dates';
 import { cn, sortBy, uniq } from '@/lib/util';
 import { useQuery } from '@/shell/params';
+import { CardTimer, WorkingNow } from '@/widgets/TaskTimer';
 import { Avatar, BoardChip, Button, Combobox, Dialog, Dot, DueChip, Field, LinkButton, MonthPicker, Pill, SearchInput, Select, Spacer, Switch, Tag, Textarea, Toolbar, Tooltip, linkClass, type ComboOption } from '@/ui';
 import { boardTabs, FILTER_KEYS, MORE_STATES, monthRows, notCreated, ORIGIN_LABEL, ORIGINS, QUICK_STATES, stageChoices, STATE_LABEL, stateMatches, visibleBoards, type MonthRows, type NotCreatedLine, type TaskQuery, type TaskRow, type TaskState } from './filter';
 
@@ -72,7 +73,8 @@ export function Marks({ row, month }: { row: TaskRow; month: MonthKey }) {
 /**
  * What a card says about a task. The frame around it (drag, click) belongs to the board.
  * `place` adds the board and the stage it is in, for a board whose columns are not its stages.
- * `end` sits at the far end of the last line: the card's own menu.
+ * `end` sits at the far end of the last line: the card's own menu. Under it, for the people the
+ * task is given to, is its timer; anyone handed their time sees that it is being timed now.
  */
 export function CardBody({ row, month, place, end }: { row: TaskRow; month: MonthKey; place?: boolean; end?: ReactNode }) {
   const { task: t, info } = row;
@@ -87,6 +89,7 @@ export function CardBody({ row, month, place, end }: { row: TaskRow; month: Mont
       <div className="text-base leading-snug font-medium break-words">{t.title}</div>
       <div className="flex flex-wrap items-center gap-1 empty:hidden">
         <Marks row={row} month={month} />
+        <WorkingNow task={t} />
       </div>
       {place ? (
         <div className="flex min-w-0 items-center gap-2" data-place="">
@@ -114,6 +117,7 @@ export function CardBody({ row, month, place, end }: { row: TaskRow; month: Mont
         <CardPeople row={row} />
         {end}
       </div>
+      <CardTimer task={t} />
     </>
   );
 }
