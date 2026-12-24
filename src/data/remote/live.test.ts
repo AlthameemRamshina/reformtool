@@ -187,21 +187,23 @@ describe('what the database-backed build shows', () => {
     expect(visibleNav(v).map((x) => x.key)).toEqual(['dashboard', 'leads', 'projects', 'clients', 'hr', 'settings']);
     setRemoteForTests(true);
     const nav = visibleNav(v);
-    expect(nav.map((x) => x.key)).toEqual(['dashboard', 'projects', 'clients', 'settings']);
-    // One dashboard is live: Work, which reads only tasks, clients and plans.
+    expect(nav.map((x) => x.key)).toEqual(['dashboard', 'projects', 'clients', 'hr', 'settings']);
+    // Of the owner's dashboards one is live: Work, which reads only tasks, clients and plans. (My dashboard is for the people who do the work.)
     expect(nav.find((x) => x.key === 'dashboard')!.items.map((i) => i.to)).toEqual(['/dashboard/work']);
+    // HR is in the database: attendance, leave, payroll, people, assets and the two calendars. Expenses and hiring wait.
+    expect(nav.find((x) => x.key === 'hr')!.items.map((i) => i.to)).toEqual(['/hr/attendance', '/hr/leave', '/hr/payroll', '/hr/people', '/hr/assets', '/hr/calendar', '/hr/holidays']);
     // Everyone's daily report is a Projects page.
     expect(nav.find((x) => x.key === 'projects')!.items.map((i) => i.to)).toContain('/projects/reports');
     // Of the clients' pages: the list and the plans. Approvals, invoices and receipts wait for their tables.
     expect(nav.find((x) => x.key === 'clients')!.items.map((i) => i.to)).toEqual(['/clients', '/clients/plans']);
-    expect(nav.find((x) => x.key === 'settings')!.items.map((i) => i.to)).toEqual(['/settings/workspace', '/settings/people', '/settings/roles', '/settings/boards', '/settings/audit']);
+    expect(nav.find((x) => x.key === 'settings')!.items.map((i) => i.to)).toEqual(['/settings/workspace', '/settings/people', '/settings/roles', '/settings/boards', '/settings/hr', '/settings/audit']);
     // The founder lands on the one dashboard there is.
     expect(homeFor(v)).toBe('/dashboard/work');
-    for (const path of ['/leads', '/clients/invoices', '/clients/invoices/new', '/clients/receipts', '/clients/approvals', '/hr/people', '/dashboard', '/settings/catalogue', '/settings/hr']) {
+    for (const path of ['/leads', '/clients/invoices', '/clients/invoices/new', '/clients/receipts', '/clients/approvals', '/hr/expenses', '/hr/hiring', '/dashboard', '/dashboard/attendance', '/settings/catalogue']) {
       expect(isLive(path), path).toBe(false);
       expect(canOpen(v, path), path).toBe(false);
     }
-    for (const path of ['/', '/dashboard/work', '/projects', '/projects/reports', '/projects/board/posters', '/projects/calendar', '/clients', '/clients/c_01', '/clients/plans', '/settings/boards']) expect(canOpen(v, path), path).toBe(true);
+    for (const path of ['/', '/dashboard/work', '/projects', '/projects/reports', '/projects/board/posters', '/projects/calendar', '/clients', '/clients/c_01', '/clients/plans', '/hr/attendance', '/hr/leave', '/hr/payroll', '/hr/people', '/hr/people/u_anjali', '/hr/assets', '/settings/boards', '/settings/hr']) expect(canOpen(v, path), path).toBe(true);
   });
 
   it('still keeps a person out of a live page their role does not open', async () => {
@@ -210,10 +212,15 @@ describe('what the database-backed build shows', () => {
     setRemoteForTests(true);
     expect(canOpen(v, '/settings/people')).toBe(false);
     expect(canOpen(v, '/projects/my-work')).toBe(true);
-    // A designer's home is their own work.
-    expect(homeFor(v)).toBe('/projects/my-work');
+    // A designer's home is her own dashboard.
+    expect(homeFor(v)).toBe('/dashboard/me');
+    expect(canOpen(v, '/dashboard/work')).toBe(false);
+    // HR is hers as far as her own attendance and leave go; pay and the assets are not.
+    expect(canOpen(v, '/hr/attendance')).toBe(true);
+    expect(canOpen(v, '/hr/payroll')).toBe(false);
+    expect(canOpen(v, '/hr/assets')).toBe(false);
     // Her role sees the clients she works for, so their pages are hers to open; adding one is not.
-    expect(visibleNav(v).map((x) => x.key)).toEqual(v.can('clients.view') ? ['projects', 'clients'] : ['projects']);
+    expect(visibleNav(v).map((x) => x.key)).toEqual(v.can('clients.view') ? ['dashboard', 'projects', 'clients', 'hr'] : ['dashboard', 'projects', 'hr']);
     expect(v.can('clients.create')).toBe(false);
   });
 });

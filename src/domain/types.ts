@@ -796,6 +796,51 @@ export interface Attendance extends Row {
   regularised: { by: ID; at: TS; reason: string; previousIn: TS | null; previousOut: TS | null } | null;
 }
 
+/**
+ * A person asking for a day of their own attendance to be put right: a check-out they forgot,
+ * a wrong time, a day nobody marked. Nothing changes until someone who corrects attendance
+ * approves it; approving writes the times asked for onto the day, as a correction.
+ */
+export interface Correction extends Row {
+  userId: ID;
+  date: ISODate;
+  mode: 'office' | 'home';
+  inTime: HHMM;
+  /** Null asks for the day to stand with no check-out yet. */
+  outTime: HHMM | null;
+  reason: string;
+  status: 'pending' | 'approved' | 'declined' | 'cancelled';
+  decidedBy: ID | null;
+  decidedAt: TS | null;
+  decisionNote: string;
+  createdAt: TS;
+}
+
+/**
+ * Something the company owns and someone answers for: a laptop, a camera, a licence.
+ * The bill is kept as a link to where the file is, like every other file here.
+ */
+export interface Asset extends Row {
+  name: string;
+  /** "Laptop", "Camera", "Software". Free text; the list offers what is already in use. */
+  category: string;
+  /** A serial number, or the company's own tag. */
+  tag: string;
+  /** Who has it and answers for it. Null when it is in the office's keeping. */
+  holderId: ID | null;
+  /** The day it came to whoever holds it now. */
+  heldSince: ISODate | null;
+  status: 'in_use' | 'in_store' | 'repair' | 'retired';
+  purchasedOn: ISODate | null;
+  amount: number;
+  currency: Currency;
+  vendor: string;
+  billUrl: string | null;
+  note: string;
+  createdAt: TS;
+  createdBy: ID | null;
+}
+
 export interface LeaveRequest extends Row {
   userId: ID;
   typeId: ID;
@@ -928,6 +973,8 @@ export interface Tables {
   taskComments: TaskComment[];
   timeLogs: TimeLog[];
   workReports: WorkReport[];
+  corrections: Correction[];
+  assets: Asset[];
   approvals: Approval[];
   shoots: Shoot[];
   mediaContacts: MediaContact[];

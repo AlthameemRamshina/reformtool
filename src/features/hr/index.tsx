@@ -7,16 +7,20 @@
  *   /hr/leave             ?tab=mine | approvals | calendar | balances
  *   /hr/calendar          holidays, company days, birthdays and leave on one month, ?month= &hide=
  *   /hr/holidays          the holiday calendar, ?year=
+ *   /hr/payroll           each person's pay for a month, from their attendance, ?month=
+ *   /hr/assets            what the company owns and who has it
  *
  * /hr/hiring and /hr/expenses are mounted by the app's routes and never reach this module.
  */
 import { Link, Navigate, Route, Routes } from 'react-router-dom';
 import { Compass } from 'lucide-react';
 import { buttonClass, EmptyState, PageHeader } from '@/ui';
+import { Assets } from './Assets';
 import { AttendancePage } from './Attendance';
 import { HrCalendar } from './Calendar';
 import { Holidays } from './Holidays';
 import { LeavePage } from './Leave';
+import { Payroll } from './Payroll';
 import { People } from './People';
 import { Profile } from './Profile';
 
@@ -48,6 +52,8 @@ export default function Hr() {
       <Route path="leave" element={<LeavePage />} />
       <Route path="calendar" element={<HrCalendar />} />
       <Route path="holidays" element={<Holidays />} />
+      <Route path="payroll" element={<Payroll />} />
+      <Route path="assets" element={<Assets />} />
       <Route path="*" element={<NotHere />} />
     </Routes>
   );

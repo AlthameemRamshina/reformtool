@@ -53,11 +53,21 @@ const count = {
   board: (boardId: string) => (v: View) => some(v.tasks.filter((t) => t.boardId === boardId && openTask(t)).length),
   clients: (v: View) => some(v.clients.filter((c) => !c.archivedAt && c.status !== 'ended').length),
   approvals: (v: View) => some(v.tasks.filter((t) => openTask(t) && v.kindOf(t.stageId) === 'client').length),
+  /** Requests to correct a day of attendance that wait on me. */
+  corrections: (v: View) => (v.can('attendance.manage') ? some(v.corrections.filter((r) => r.status === 'pending' && (r.userId !== v.me || v.session.role.system === 'owner')).length, true) : null),
   /** Leave waiting on me to decide. */
   leave: (v: View) => some(v.leaveRequests.filter((r) => r.status === 'pending' && r.userId !== v.me && canDecideLeave(v.access, r.userId)).length, true),
   people: (v: View) => some(v.activeMembers.length),
   expenses: (v: View) => (v.can('expenses.approve') ? some(v.expenses.filter((e) => e.status === 'submitted' && e.submittedBy !== v.me).length, true) : null),
 };
+
+/**
+ * My dashboard is for the people who do the work: anyone whose role opens tasks, except the
+ * owner, who has no work of their own on the boards and reads everyone's on the Work dashboard.
+ */
+export function seesMyDashboard(v: View): boolean {
+  return v.can('tasks.view') && v.session.role.system !== 'owner';
+}
 
 /** The Work dashboard is for whoever looks after other people's work: any of the three dashboards about work opens it. */
 export function seesWorkDashboard(v: View): boolean {
@@ -70,6 +80,8 @@ export const NAV: NavSection[] = [
     label: 'Dashboard',
     icon: BarChart3,
     items: () => [
+      // First, so it is where the people who do the work land.
+      { to: '/dashboard/me', label: 'My dashboard', show: seesMyDashboard },
       { to: '/dashboard', label: 'Overview', end: true, show: (v) => v.can('dash.overview') },
       { to: '/dashboard/sales', label: 'Sales', show: (v) => v.can('dash.sales') },
       { to: '/dashboard/delivery', label: 'Delivery', show: (v) => v.can('dash.delivery') },
@@ -132,9 +144,12 @@ export const NAV: NavSection[] = [
     label: 'HR',
     icon: Users,
     items: () => [
-      { to: '/hr/attendance', label: 'Attendance', show: (v) => v.can('attendance.view') },
+      { to: '/hr/attendance', label: 'Attendance', show: (v) => v.can('attendance.view'), count: count.corrections },
       { to: '/hr/leave', label: 'Leave', show: (v) => v.can('leave.view'), count: count.leave },
+      // Pay is read by whoever holds salaries and sees everyone's attendance; assets are kept by whoever manages people.
+      { to: '/hr/payroll', label: 'Payroll', show: (v) => v.can('people.salary') && v.scope('attendance.view') === 'all' },
       { to: '/hr/people', label: 'People', show: always, count: count.people },
+      { to: '/hr/assets', label: 'Assets', show: (v) => v.can('people.manage') },
       { to: '/hr/calendar', label: 'Calendar', show: always },
       { to: '/hr/holidays', label: 'Holidays', show: always },
       { to: '/hr/expenses', label: 'Expenses', show: (v) => v.can('expenses.view'), count: count.expenses },
@@ -175,7 +190,15 @@ export function visibleNav(v: View): VisibleSection[] {
 export function homeFor(v: View): string {
   const nav = visibleNav(v);
   const dash = nav.find((s) => s.key === 'dashboard');
-  if (dash) return dash.items[0].to;
+  if (dash) {
+    // My dashboard is home for whoever does work on a board or leads a team that does. Someone with
+    // another dashboard and no work of their own in hand (who looks after everybody's, or whose desk
+    // is not on a board) lands on that one instead.
+    const other = dash.items.find((i) => i.to !== '/dashboard/me');
+    const mine = dash.items.length > 0 && dash.items[0].to === '/dashboard/me';
+    if (mine && other && v.scope('tasks.view') !== 'team' && !v.tasks.some((t) => !t.completedAt && !t.cancelledAt && (responsibleId(t, v.kindOf(t.stageId)) === v.me || t.helperIds.includes(v.me)))) return other.to;
+    return dash.items[0].to;
+  }
   const work = nav.find((s) => s.key === 'projects');
   if (work) {
     // Someone who looks after everybody's work and has no dashboard to land on starts at the boards, not at an empty "my work".

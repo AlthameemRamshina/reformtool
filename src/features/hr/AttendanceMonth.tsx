@@ -18,6 +18,7 @@ import { cn } from '@/lib/util';
 import { fmtClock, fmtStamp } from '@/lib/when';
 import { Banner, Button, Card, Dialog, DL, Field, MonthPicker, Pill, promptText, Segmented, StatStrip, Textarea, TimeInput, Toolbar } from '@/ui';
 import { dayWords, daysWord, distanceWords, num } from './common';
+import { DayCorrection } from './Corrections';
 
 // ---------------------------------------------------------------- one day
 
@@ -133,6 +134,7 @@ function DayBody({ day, onClose }: { day: DayRef; onClose: () => void }) {
         </Banner>
       ) : null}
       {v.can('attendance.manage') && refusal && refusal !== 'no-permission' && inRange ? <Banner tone="neutral">{refusal}</Banner> : null}
+      {inRange ? <DayCorrection userId={day.userId} date={day.date} /> : null}
       {canCorrect ? (
         <form
           className="flex flex-col gap-3 border-t border-line pt-4"

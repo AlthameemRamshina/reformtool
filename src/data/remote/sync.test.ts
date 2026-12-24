@@ -15,11 +15,12 @@ import { emptyTables, store } from '@/data/store';
 import { buildView, type View } from '@/data/view';
 import type { ID, Tables } from '@/domain/types';
 import { as, openDb, seedDb } from '@/test/pg';
-import { addTaskComment, assignTask, createClient, createMonth, createTask, deleteBoard, invitePerson, logTime, moveTask, pauseTimer, savePlan, saveReport, setBoardPeople, setPersonAccess, startTimer, stopTimer, updateClient } from '@/data/actions';
+import { addTaskComment, assignTask, checkIn, checkOut, createClient, createMonth, createTask, decideCorrection, decideLeave, deleteBoard, invitePerson, logTime, moveTask, pauseTimer, regulariseAttendance, requestCorrection, requestLeave, saveAsset, savePlan, saveReport, setBoardPeople, setPersonAccess, startTimer, stopTimer, updateClient } from '@/data/actions';
 import { planFor } from '@/domain/plans';
 import { responsibleId } from '@/domain/tasks';
 import { RepoError } from '@/domain/types';
-import { authIdOf, giveSignIn, stored } from '@/test/pg';
+import { authIdOf, giveSignIn, setDbClock, stored } from '@/test/pg';
+import { derived } from './starting';
 import { refresh, settled, start, stop } from './sync';
 import { SYNCED, type Change } from './types';
 
@@ -54,7 +55,7 @@ function viewOf(tables: Tables, userId: ID, tenantId: ID): View {
   return buildView(tables, st.session, TODAY);
 }
 
-const FIELDS = ['users', 'members', 'roles', 'boards', 'stages', 'services', 'packages', 'shifts', 'holidays', 'companyDays', 'clients', 'retainers', 'planVersions', 'fileLinks', 'tasks', 'ledger', 'taskEvents', 'taskComments', 'timeLogs', 'workReports', 'approvals', 'shoots', 'mediaContacts', 'savedViews', 'notifications', 'audit'] as const;
+const FIELDS = ['users', 'members', 'roles', 'boards', 'stages', 'services', 'packages', 'shifts', 'holidays', 'companyDays', 'clients', 'retainers', 'planVersions', 'fileLinks', 'tasks', 'ledger', 'taskEvents', 'taskComments', 'timeLogs', 'workReports', 'leaveTypes', 'attendance', 'corrections', 'leaveRequests', 'leaveAdjustments', 'assets', 'approvals', 'shoots', 'mediaContacts', 'savedViews', 'notifications', 'audit'] as const;
 
 const plain = (rows: unknown): Array<{ id: string }> => (JSON.parse(JSON.stringify(rows)) as Array<{ id: string }>).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
@@ -69,6 +70,8 @@ describe('what each person is handed', () => {
       const want = viewOf(all, seat.userId, seat.tenantId);
       const got = viewOf(store.getState().tables, seat.userId, seat.tenantId);
       for (const f of FIELDS) expect(plain(got[f]), `${seat.userId} in ${seat.tenantId}: ${f}`).toEqual(plain(want[f]));
+      // And what a View works out from rows the person is not shown whole: who is away, the leave under a day of attendance, birthdays.
+      expect(derived(got), `${seat.userId} in ${seat.tenantId}: away, leave on attendance, birthdays`).toEqual(derived(want));
       // Nothing of a workspace they hold no seat in.
       const mine = new Set(sample.members.filter((m) => m.userId === seat.userId && m.status === 'active').map((m) => m.tenantId));
       for (const name of SYNCED) {
@@ -588,5 +591,139 @@ describe('the timer on a task', () => {
     await expect(link.push([{ t: 'timeLogs', op: 'put', tenant: REFORM, id: other.id, data: { ...other, taskId: task.id }, rev: await rev(other.id) }])).rejects.toMatchObject({ code: 'forbidden', message: 'You can log time on tasks you are on.' });
     expect((await kept(closed.id))!.minutes).toBe(20);
     expect(await kept('tl_forged')).toBeUndefined();
+  });
+});
+
+describe('HR in the database', () => {
+  const HR = 'u_divya';
+  const revOf = async (table: string, id: string) => (await db.query<{ rev: number }>(`select rev from app.${table} where id = $1`, [id])).rows[0]!.rev;
+  const markOf = async (userId: ID, date: string) => (await stored(db, 'attendance')).find((a) => a.userId === userId && a.date === date);
+  const ago = (minutes: number) => new Date(Date.parse(NOW) - minutes * 60_000).toISOString();
+  /** Active people of the workspace who have no mark today and are not on leave: someone who can still check in. */
+  const notInYet = async (): Promise<ID[]> => {
+    const marks = await stored(db, 'attendance');
+    const leave = await stored(db, 'leaveRequests');
+    return sample.members
+      .filter((m) => m.tenantId === REFORM && m.status === 'active' && m.joinedOn <= TODAY && m.userId !== OWNER && m.userId !== HR)
+      .filter((m) => !marks.some((a) => a.userId === m.userId && a.date === TODAY) && !leave.some((r) => r.userId === m.userId && r.status === 'approved' && r.from <= TODAY && r.to >= TODAY))
+      .map((m) => m.userId);
+  };
+  // A check-in is held to the database's clock, and the tests run on a pinned day: both clocks say the same moment.
+  beforeEach(async () => {
+    setNowForTests(NOW);
+    await setDbClock(db, NOW);
+  });
+  afterEach(async () => {
+    await setDbClock(db, null);
+  });
+
+  it('a person checks themselves in and out, at the moment it happens, and changes nothing else about the day', async () => {
+    const [me, other] = await notInYet();
+    expect(other).toBeTruthy();
+    const link = await enter(me!);
+    const mark = await checkIn({ mode: 'office' });
+    expect(await markOf(me!, TODAY)).toMatchObject({ id: mark.id, userId: me, date: TODAY, mode: 'office', out: null, regularised: null });
+
+    // The time is the database's, not whatever the browser says: a check-in dated three hours ago, or for yesterday, is refused.
+    const forged = { ...mark, id: 'at_forged', userId: me!, in: { ...mark.in, at: ago(180) } };
+    stop();
+    const theirs = await enter(other!);
+    await expect(theirs.push([{ t: 'attendance', op: 'put', tenant: REFORM, id: 'at_forged', data: { ...forged, userId: other } }])).rejects.toMatchObject({ code: 'forbidden', message: expect.stringContaining('clock is more than ten minutes off') });
+    await expect(theirs.push([{ t: 'attendance', op: 'put', tenant: REFORM, id: 'at_forged', data: { ...mark, id: 'at_forged', userId: other, date: '2026-12-01' } }])).rejects.toMatchObject({ message: 'A check-in is for today.' });
+    // Nor in somebody else's name.
+    await expect(theirs.push([{ t: 'attendance', op: 'put', tenant: REFORM, id: 'at_forged', data: { ...mark, id: 'at_forged' } }])).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(theirs.push([{ t: 'attendance', op: 'put', tenant: REFORM, id: mark.id, data: { ...mark, mode: 'home' }, rev: await revOf('attendance', mark.id) }])).rejects.toMatchObject({ code: 'forbidden' });
+    stop();
+
+    // Its own person cannot move the check-in, correct the day themselves, remove it, or check in twice.
+    await enter(me!);
+    const rev = await revOf('attendance', mark.id);
+    await expect(link.push([{ t: 'attendance', op: 'put', tenant: REFORM, id: mark.id, data: { ...mark, in: { ...mark.in, at: ago(120) } }, rev }])).rejects.toMatchObject({ message: 'Only the check-out can be added to a check-in.' });
+    await expect(link.push([{ t: 'attendance', op: 'put', tenant: REFORM, id: mark.id, data: { ...mark, regularised: { by: me, at: NOW, reason: 'I was early', previousIn: null, previousOut: null } }, rev }])).rejects.toMatchObject({ message: 'Someone else has to correct your own attendance.' });
+    await expect(link.push([{ t: 'attendance', op: 'del', tenant: REFORM, id: mark.id }])).rejects.toMatchObject({ message: 'Someone else has to correct your own attendance.' });
+    await expect(link.push([{ t: 'attendance', op: 'put', tenant: REFORM, id: 'at_twice', data: { ...mark, id: 'at_twice' } }])).rejects.toMatchObject({ code: 'conflict' });
+
+    const left = await checkOut();
+    expect((await markOf(me!, TODAY))!.out).toMatchObject({ at: left.out!.at });
+    await expect(link.push([{ t: 'attendance', op: 'put', tenant: REFORM, id: mark.id, data: { ...left, out: { ...left.out!, at: NOW } }, rev: await revOf('attendance', mark.id) }])).rejects.toMatchObject({ message: 'Today is already recorded. Ask for a correction if it is wrong.' });
+    expect((await stored(db, 'attendance')).some((a) => a.id === 'at_forged' || a.id === 'at_twice')).toBe(false);
+  });
+
+  it('a day is put right by someone else who corrects attendance, or by a request to them, never by its own person', async () => {
+    const [me] = await notInYet();
+    const day = (await stored(db, 'attendance')).filter((a) => a.userId === me && a.date < TODAY).sort((a, b) => (a.date < b.date ? 1 : -1))[0]!;
+    const link = await enter(me!);
+    const asked = await requestCorrection({ date: day.date, mode: 'office', inTime: '09:45', outTime: '19:00', reason: 'Stayed for the shoot' });
+    const kept = async () => (await stored(db, 'corrections')).find((r) => r.id === asked.id)!;
+    expect(await kept()).toMatchObject({ userId: me, date: day.date, status: 'pending' });
+    // Approving her own, straight to the database.
+    await expect(link.push([{ t: 'corrections', op: 'put', tenant: REFORM, id: asked.id, data: { ...asked, status: 'approved', decidedBy: me, decidedAt: NOW }, rev: await revOf('corrections', asked.id) }])).rejects.toMatchObject({ message: 'A correction is answered by someone else who looks after attendance.' });
+    stop();
+
+    // Another designer is not handed it; her lead sees her attendance and does not correct it.
+    await enter('u_liya');
+    expect(tables().corrections.some((r) => r.id === asked.id)).toBe(me === 'u_liya');
+    stop();
+
+    const hr = await enter(HR);
+    expect(tables().corrections.some((r) => r.id === asked.id)).toBe(true);
+    // What was asked for cannot be rewritten by whoever answers it.
+    await expect(hr.push([{ t: 'corrections', op: 'put', tenant: REFORM, id: asked.id, data: { ...asked, inTime: '08:00', status: 'approved', decidedBy: HR, decidedAt: NOW }, rev: await revOf('corrections', asked.id) }])).rejects.toMatchObject({ message: 'What was asked for cannot be changed once it is sent.' });
+    await decideCorrection(asked.id, 'approved');
+    expect(await kept()).toMatchObject({ status: 'approved', decidedBy: HR });
+    expect((await markOf(me!, day.date))!.regularised).toMatchObject({ by: HR, previousIn: day.in.at });
+    // HR corrects a day outright as well.
+    await regulariseAttendance({ userId: me!, date: day.date, mode: 'home', inTime: '10:00', outTime: '18:00', reason: 'Lead confirmed' });
+    expect(await markOf(me!, day.date)).toMatchObject({ mode: 'home' });
+  });
+
+  it('leave is asked for by its person and decided by someone else; that they are away reaches everyone, why does not', async () => {
+    const who = 'u_anjali';
+    await enter(who);
+    const type = tables().leaveTypes.find((x) => x.tenantId === REFORM && x.paid && x.allowance > 0 && !x.archivedAt)!;
+    expect(type).toBeTruthy();
+    let asked = null as Awaited<ReturnType<typeof requestLeave>> | null;
+    let day = TODAY;
+    for (let i = 9; i < 40 && !asked; i++) {
+      day = new Date(Date.parse(`${TODAY}T00:00:00Z`) + i * 86_400_000).toISOString().slice(0, 10);
+      asked = await requestLeave({ typeId: type.id, from: day, to: day, reason: 'A family function in Kannur' }).catch(() => null);
+    }
+    expect(asked).toBeTruthy();
+    const link = as(db, who);
+    await expect(link.push([{ t: 'leaveRequests', op: 'put', tenant: REFORM, id: asked!.id, data: { ...asked!, status: 'approved', decidedBy: who, decidedAt: NOW }, rev: await revOf('leave_requests', asked!.id) }])).rejects.toMatchObject({ message: 'Nobody decides their own leave.' });
+    stop();
+
+    // While it waits, nobody else on the floor is handed it.
+    await enter('u_liya');
+    expect(tables().leaveRequests.some((r) => r.id === asked!.id)).toBe(false);
+    stop();
+
+    await enter(HR);
+    await decideLeave(asked!.id, 'approved');
+    expect((await stored(db, 'leaveRequests')).find((r) => r.id === asked!.id)).toMatchObject({ status: 'approved', decidedBy: HR, reason: 'A family function in Kannur' });
+    stop();
+
+    // Approved, it reaches another designer as the dates alone: she is away that day, and that is all it says.
+    await enter('u_liya');
+    expect(tables().leaveRequests.find((r) => r.id === asked!.id)).toMatchObject({ userId: who, from: day, to: day, status: 'approved', reason: '', typeId: '', decidedBy: null, decisionNote: '' });
+    const hers = viewOf(tables(), 'u_liya', REFORM);
+    expect(hers.leaveRequests.some((r) => r.id === asked!.id)).toBe(false);
+    expect(hers.away.get(who)?.get(day)).toBe(1);
+    // And she cannot write to it.
+    await expect(as(db, 'u_liya').push([{ t: 'leaveRequests', op: 'put', tenant: REFORM, id: asked!.id, data: { ...asked!, status: 'cancelled' }, rev: await revOf('leave_requests', asked!.id) }])).rejects.toMatchObject({ code: 'forbidden' });
+  });
+
+  it('the assets are kept by whoever manages people, and handed to nobody else', async () => {
+    await enter(HR);
+    const made = await saveAsset({ name: 'MacBook Air 13', category: 'Laptop', holderId: 'u_anjali', amount: 94900, billUrl: 'https://drive.example/bill.pdf' });
+    expect((await stored(db, 'assets')).find((a) => a.id === made.id)).toMatchObject({ name: 'MacBook Air 13', holderId: 'u_anjali', amount: 94900 });
+    stop();
+    const hers = await enter('u_anjali');
+    expect(tables().assets).toEqual([]);
+    await expect(hers.push([{ t: 'assets', op: 'put', tenant: REFORM, id: made.id, data: { ...made, holderId: null }, rev: await revOf('assets', made.id) }])).rejects.toMatchObject({ code: 'forbidden' });
+    await expect(hers.push([{ t: 'assets', op: 'put', tenant: REFORM, id: 'as_forged', data: { ...made, id: 'as_forged' } }])).rejects.toMatchObject({ code: 'forbidden' });
+    stop();
+    await enter(OWNER);
+    expect(tables().assets.map((a) => a.id)).toEqual([made.id]);
   });
 });

@@ -10,7 +10,7 @@
  */
 import { useMemo, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { CalendarCheck, ChevronLeft, ChevronRight, Download, LogIn, LogOut, Users } from 'lucide-react';
+import { CalendarCheck, ChevronLeft, ChevronRight, ClipboardPen, Download, LogIn, LogOut, Users } from 'lucide-react';
 import { useAct, useNow, useView, type View } from '@/data';
 import { checkIn, checkOut } from '@/data/actions';
 import { attendanceDays, attendanceMonth } from '@/data/select';
@@ -23,9 +23,10 @@ import { fmtClock } from '@/lib/when';
 import { useQuery, type Query } from '@/shell/params';
 import { Banner, Button, buttonClass, Card, Combobox, DateInput, EmptyState, IconButton, Input, MonthPicker, NoAccess, PageHeader, Pill, SearchInput, Segmented, Spacer, Table, Tabs, TBody, Td, Th, THead, Toolbar, Tr, useSort } from '@/ui';
 import { correctionRefusal, DayDialog, employedIn, PersonMonth, type DayRef } from './AttendanceMonth';
+import { CorrectionsInbox, MyCorrections, RequestCorrectionDialog, waitingCorrections } from './Corrections';
 import { byName, dayWords, daysWord, distanceWords, exportCsv, inTeam, num, PersonLink, resolveTeam, teamOf, teamOptions, whereAmI, type CsvRow, type DayWords } from './common';
 
-type AttView = 'me' | 'day' | 'month';
+type AttView = 'me' | 'day' | 'month' | 'requests';
 
 export function AttendancePage() {
   const v = useView();
@@ -33,7 +34,9 @@ export function AttendancePage() {
   const scope = v.scope('attendance.view');
   const wide = scope === 'team' || scope === 'all';
   const raw = q.get('view');
-  const view: AttView = raw === 'day' || raw === 'month' ? raw : 'me';
+  // Requests to correct a day are answered by whoever corrects attendance.
+  const answers = wide && v.can('attendance.manage');
+  const view: AttView = raw === 'day' || raw === 'month' ? raw : raw === 'requests' && answers ? 'requests' : 'me';
 
   if (scope === 'none') {
     return (
@@ -69,10 +72,12 @@ export function AttendancePage() {
         { value: 'me', label: 'My attendance', icon: CalendarCheck },
         { value: 'day', label: scope === 'team' ? 'My team today' : 'Everyone, by day', icon: Users },
         { value: 'month', label: 'Month', icon: CalendarCheck },
+        ...(answers ? [{ value: 'requests' as const, label: 'Corrections', icon: ClipboardPen, count: waitingCorrections(v) || undefined }] : []),
       ]}
     />
   ) : null;
 
+  if (view === 'requests') return <RequestsView tabs={tabs} />;
   if (view === 'day') return <DayView tabs={tabs} />;
   if (view === 'month') return <MonthView tabs={tabs} />;
   return <MyAttendance tabs={tabs} />;
@@ -89,12 +94,40 @@ function MyAttendance({ tabs }: { tabs: ReactNode }) {
   const v = useView();
   const q = useQuery();
   const month = monthParam(q, v);
+  const [asking, setAsking] = useState(false);
+  // The owner corrects their own days directly; everyone else asks.
+  const asks = !(v.can('attendance.manage') && v.session.role.system === 'owner');
   return (
     <>
-      <PageHeader title="Attendance" sub="Your check-ins, and what each month adds up to" />
+      <PageHeader
+        title="Attendance"
+        sub="Your check-ins, and what each month adds up to"
+        actions={
+          asks ? (
+            <Button icon={ClipboardPen} onClick={() => setAsking(true)}>
+              Ask for a correction
+            </Button>
+          ) : null
+        }
+      />
       {tabs}
       <TodayCard />
+      <MyCorrections />
       <PersonMonth userId={v.me} month={month} onMonth={(m) => q.set({ month: m === v.month ? null : m })} />
+      <RequestCorrectionDialog open={asking} onOpenChange={setAsking} />
+    </>
+  );
+}
+
+/** Everyone's requests to have a day corrected, for whoever answers them. A row opens the day itself. */
+function RequestsView({ tabs }: { tabs: ReactNode }) {
+  const [open, setOpen] = useState<DayRef | null>(null);
+  return (
+    <>
+      <PageHeader title="Attendance" sub="Days people have asked to have corrected" />
+      {tabs}
+      <CorrectionsInbox onOpenDay={(userId, date) => setOpen({ userId, date })} />
+      <DayDialog day={open} onClose={() => setOpen(null)} />
     </>
   );
 }

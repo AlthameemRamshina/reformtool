@@ -12,7 +12,7 @@ import { runMonthFor } from '../jobs';
 import { buildReform, REFORM } from '../reform';
 import { resolveSession } from '../session';
 import { emptyTables, receive, store } from '../store';
-import { buildView } from '../view';
+import { buildView, type View } from '../view';
 import { merge } from './sync';
 import { SYNCED, sqlName, type PullResult, type SyncedTable } from './types';
 
@@ -60,12 +60,37 @@ export function seedStatement(tables: StartingRows['tables']): { query: string; 
   return { query, doc: Object.fromEntries(tables.map((t) => [t.name, t.rows])) };
 }
 
+/**
+ * The rules a workspace needs that joined the database after it was seeded: today, the leave
+ * types, without which nobody can ask for leave. They are the ones the app starts every
+ * workspace with; the owner changes them in Settings.
+ */
+export function laterRows(): StartingRows['tables'] {
+  const ts = now();
+  const built = buildReform(dateOfTs(ts, TZ), ts);
+  return [{ name: sqlName('leaveTypes'), rows: built.leaveTypes.map(({ sample: _sample, ...t }) => t) }];
+}
+
 /** The names of the database's tables, for reading them back whole. */
 export const TABLES: Array<{ name: string; table: SyncedTable }> = SYNCED.map((t) => ({ name: sqlName(t), table: t }));
 
-const FIELDS = ['users', 'members', 'roles', 'boards', 'stages', 'services', 'packages', 'shifts', 'holidays', 'companyDays', 'clients', 'retainers', 'planVersions', 'fileLinks', 'tasks', 'ledger', 'taskEvents', 'taskComments', 'timeLogs', 'workReports', 'approvals', 'shoots', 'mediaContacts', 'savedViews', 'notifications', 'audit'] as const;
+const FIELDS = ['users', 'members', 'roles', 'boards', 'stages', 'services', 'packages', 'shifts', 'holidays', 'companyDays', 'clients', 'retainers', 'planVersions', 'fileLinks', 'tasks', 'ledger', 'taskEvents', 'taskComments', 'timeLogs', 'workReports', 'leaveTypes', 'attendance', 'corrections', 'leaveRequests', 'leaveAdjustments', 'assets', 'approvals', 'shoots', 'mediaContacts', 'savedViews', 'notifications', 'audit'] as const;
 
 const plain = (rows: unknown): Array<{ id: string }> => (JSON.parse(JSON.stringify(rows)) as Array<{ id: string }>).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+
+/**
+ * What a View works out from rows the person is not shown whole: who is away on which day, the
+ * leave that a day of attendance has to be read with, and whose birthday falls when. Flattened
+ * and sorted, so two Views can be compared.
+ */
+export function derived(v: View): Record<'away' | 'attendanceLeave' | 'birthdays', string[]> {
+  const away: string[] = [];
+  for (const [userId, days] of v.away) for (const [date, share] of days) away.push(`${userId} ${date} ${share}`);
+  const leave: string[] = [];
+  for (const [userId, days] of v.attendanceLeave) for (const [date, x] of days) leave.push(`${userId} ${date} ${x.half ?? 'whole'} ${x.paid ? 'paid' : 'unpaid'}`);
+  const birthdays = [...v.birthdays].map(([userId, md]) => `${userId} ${md}`);
+  return { away: away.sort(), attendanceLeave: leave.sort(), birthdays: birthdays.sort() };
+}
 
 export interface Compared {
   /** What the person sees, by part of the workspace. */
@@ -102,6 +127,11 @@ export function compare(everything: Record<string, unknown[]>, mine: PullResult,
     const have = new Set(a.map((r) => r.id));
     const missing = b.filter((r) => !have.has(r.id)).length;
     differences.push(`${f}: the database gave ${a.length}, the app would show ${b.length}${extra ? `, ${extra} too many` : ''}${missing ? `, ${missing} missing` : ''}${!extra && !missing ? ', same rows but a field differs' : ''}`);
+  }
+  const a = derived(got);
+  const b = derived(want);
+  for (const k of ['away', 'attendanceLeave', 'birthdays'] as const) {
+    if (JSON.stringify(a[k]) !== JSON.stringify(b[k])) differences.push(`${k}: the database's rows give ${a[k].length} entries, the app would work out ${b[k].length}`);
   }
   // Nothing of another workspace, in any table.
   for (const { table } of TABLES) {

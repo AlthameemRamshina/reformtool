@@ -48,29 +48,107 @@ export const checkOut = (input: { lat?: number | null; lng?: number | null } = {
     return c.set('attendance', rec.id, { out: { at: c.now, lat, lng, distanceM: dist } });
   });
 
+interface DayFix {
+  userId: ID;
+  date: ISODate;
+  mode: 'office' | 'home';
+  inTime: HHMM;
+  outTime: HHMM | null;
+  reason: string;
+}
+
+/** What makes a day's times ones that can be written: a real day of the person's time here, and an out after the in. */
+function checkDayFix(c: UserCtx, input: DayFix): Member {
+  const m = c.memberOf(input.userId);
+  if (!m) c.invalid('That person is not in this workspace.');
+  if (!isISODate(input.date) || input.date > c.today) c.invalid('Choose a day up to today.');
+  if (input.date < m.joinedOn || (m.leftOn && input.date > m.leftOn)) c.invalid('That day is outside the person’s time here.');
+  if (!/^\d\d:\d\d$/.test(input.inTime)) c.invalid('Enter the check-in time.');
+  if (input.outTime != null && (!/^\d\d:\d\d$/.test(input.outTime) || minutesOf(input.outTime) <= minutesOf(input.inTime))) c.invalid('The check-out must be after the check-in.');
+  if (!input.reason.trim()) c.invalid(input.userId === c.me ? 'Say what happened on that day.' : 'Say why the record is being corrected.');
+  return m;
+}
+
+/** Write a day's times as a correction. The times recorded before are kept on the record, and the person is told. */
+function writeDayFix(c: UserCtx, input: DayFix) {
+  const inAt = tsOf(input.date, input.inTime, c.tz);
+  const outAt = input.outTime ? tsOf(input.date, input.outTime, c.tz) : null;
+  const existing = c.all('attendance').find((a) => a.userId === input.userId && a.date === input.date);
+  const regularised = { by: c.me, at: c.now, reason: input.reason.trim(), previousIn: existing?.in.at ?? null, previousOut: existing?.out?.at ?? null };
+  const row = existing
+    ? c.set('attendance', existing.id, { mode: input.mode, in: { ...existing.in, at: inAt }, out: outAt ? { at: outAt, lat: existing.out?.lat ?? null, lng: existing.out?.lng ?? null, distanceM: existing.out?.distanceM ?? null } : null, regularised })
+    : c.add('attendance', { userId: input.userId, date: input.date, mode: input.mode, in: { at: inAt, lat: null, lng: null, distanceM: null }, out: outAt ? { at: outAt, lat: null, lng: null, distanceM: null } : null, note: '', regularised });
+  c.audit('attendance', row.id, 'regularised', `Corrected ${c.name(input.userId)}’s attendance for ${fmtDate(input.date)}: ${input.reason.trim()}`, existing, row);
+  c.notify(input.userId, 'system', `Your attendance for ${fmtDate(input.date)} was corrected`, input.reason.trim(), '/hr/attendance');
+  return row;
+}
+
 /** HR corrects a day: a missed check-out, a wrong time, or a day nobody marked. The old times are kept. */
-export const regulariseAttendance = (input: { userId: ID; date: ISODate; mode: 'office' | 'home'; inTime: HHMM; outTime: HHMM | null; reason: string }) =>
+export const regulariseAttendance = (input: DayFix) =>
   act((c: UserCtx) => {
     c.need('attendance.manage');
     c.check(canSeeAttendance(c.acc, input.userId));
     if (input.userId === c.me && c.s.role.system !== 'owner') c.forbid('Someone else has to correct your own attendance.');
-    const m = c.memberOf(input.userId);
-    if (!m) c.invalid('That person is not in this workspace.');
-    if (!isISODate(input.date) || input.date > c.today) c.invalid('Choose a day up to today.');
-    if (input.date < m.joinedOn || (m.leftOn && input.date > m.leftOn)) c.invalid('That day is outside the person’s time here.');
-    if (!/^\d\d:\d\d$/.test(input.inTime)) c.invalid('Enter the check-in time.');
-    if (input.outTime != null && (!/^\d\d:\d\d$/.test(input.outTime) || minutesOf(input.outTime) <= minutesOf(input.inTime))) c.invalid('The check-out must be after the check-in.');
-    if (!input.reason.trim()) c.invalid('Say why the record is being corrected.');
-    const inAt = tsOf(input.date, input.inTime, c.tz);
-    const outAt = input.outTime ? tsOf(input.date, input.outTime, c.tz) : null;
-    const existing = c.all('attendance').find((a) => a.userId === input.userId && a.date === input.date);
-    const regularised = { by: c.me, at: c.now, reason: input.reason.trim(), previousIn: existing?.in.at ?? null, previousOut: existing?.out?.at ?? null };
-    const row = existing
-      ? c.set('attendance', existing.id, { mode: input.mode, in: { ...existing.in, at: inAt }, out: outAt ? { at: outAt, lat: existing.out?.lat ?? null, lng: existing.out?.lng ?? null, distanceM: existing.out?.distanceM ?? null } : null, regularised })
-      : c.add('attendance', { userId: input.userId, date: input.date, mode: input.mode, in: { at: inAt, lat: null, lng: null, distanceM: null }, out: outAt ? { at: outAt, lat: null, lng: null, distanceM: null } : null, note: '', regularised });
-    c.audit('attendance', row.id, 'regularised', `Corrected ${c.name(input.userId)}’s attendance for ${fmtDate(input.date)}: ${input.reason.trim()}`, existing, row);
-    c.notify(input.userId, 'system', `Your attendance for ${fmtDate(input.date)} was corrected`, input.reason.trim(), '/hr/attendance');
+    checkDayFix(c, input);
+    return writeDayFix(c, input);
+  });
+
+/** Everyone who corrects attendance and sees this person's: the people a request for a correction goes to. */
+function correctorsOf(c: Ctx, userId: ID): ID[] {
+  const subject = c.memberOf(userId);
+  return c
+    .all('members')
+    .filter((x) => x.status === 'active' && x.userId !== userId)
+    .filter((x) => {
+      const r = c.accessOf(x);
+      if (!r || !roleCan(r, 'attendance.manage')) return false;
+      const lv = scopeOf(r, 'attendance.view');
+      return lv === 'all' || (lv === 'team' && subject?.managerId === x.userId);
+    })
+    .map((x) => x.userId);
+}
+
+/**
+ * Ask for a day of one's own attendance to be put right. Nothing about the day changes until
+ * someone who corrects attendance approves it. One request waits per day.
+ */
+export const requestCorrection = (input: Omit<DayFix, 'userId'>) =>
+  act((c: UserCtx) => {
+    const fix = { ...input, userId: c.me };
+    checkDayFix(c, fix);
+    if (c.all('corrections').some((r) => r.userId === c.me && r.date === input.date && r.status === 'pending')) c.conflict('You have already asked for this day to be corrected. It is waiting for an answer.');
+    const row = c.add('corrections', { userId: c.me, date: input.date, mode: input.mode, inTime: input.inTime, outTime: input.outTime, reason: input.reason.trim(), status: 'pending', decidedBy: null, decidedAt: null, decisionNote: '', createdAt: c.now });
+    for (const a of correctorsOf(c, c.me)) c.notify(a, 'system', `${c.name(c.me)} asked for an attendance correction`, `${fmtDate(input.date)}: ${input.reason.trim()}`, '/hr/attendance?view=requests');
     return row;
+  });
+
+/** Approve a request, which writes the times asked for onto the day as a correction, or decline it with a reason. */
+export const decideCorrection = (id: ID, decision: 'approved' | 'declined', note = '') =>
+  act((c: UserCtx) => {
+    c.need('attendance.manage');
+    const req = c.get('corrections', id, 'correction request');
+    c.check(canSeeAttendance(c.acc, req.userId));
+    if (req.userId === c.me && c.s.role.system !== 'owner') c.forbid('Someone else has to decide a correction to your own attendance.');
+    if (req.status !== 'pending') c.invalid(`This request is already ${req.status}.`);
+    if (decision === 'declined' && !note.trim()) c.invalid('Say why it is declined.');
+    if (decision === 'approved') {
+      const fix: DayFix = { userId: req.userId, date: req.date, mode: req.mode, inTime: req.inTime, outTime: req.outTime, reason: `Asked for by ${c.name(req.userId)}: ${req.reason}` };
+      checkDayFix(c, fix);
+      writeDayFix(c, fix);
+    } else {
+      c.notify(req.userId, 'system', `Your correction for ${fmtDate(req.date)} was declined`, note.trim(), '/hr/attendance');
+      c.audit('attendance', id, 'correction_declined', `Declined ${c.name(req.userId)}’s correction for ${fmtDate(req.date)}: ${note.trim()}`);
+    }
+    return c.set('corrections', id, { status: decision, decidedBy: c.me, decidedAt: c.now, decisionNote: note.trim() });
+  });
+
+/** Take back a request that nobody has answered yet. */
+export const cancelCorrection = (id: ID) =>
+  act((c: UserCtx) => {
+    const req = c.get('corrections', id, 'correction request');
+    c.check(req.userId === c.me, 'Only the person who asked can take a request back.');
+    if (req.status !== 'pending') c.invalid(`This request is already ${req.status}.`);
+    return c.set('corrections', id, { status: 'cancelled' });
   });
 
 export const removeAttendance = (id: ID, reason: string) =>
@@ -455,6 +533,8 @@ function namedIn(c: Ctx, userId: ID): string[] {
     c.all('leaveRequests').filter((r) => r.userId === userId).length +
     c.all('timeLogs').filter((l) => l.userId === userId).length +
     c.all('workReports').filter((r) => r.userId === userId).length +
+    c.all('corrections').filter((r) => r.userId === userId).length +
+    c.all('assets').filter((a) => a.holderId === userId).length +
     c.all('expenses').filter((e) => e.submittedBy === userId).length;
   return [
     n(tasks, 'task', 'tasks'),

@@ -1,5 +1,6 @@
 /**
- * Dashboards. Six pages, each behind its own permission (`dash.overview`, `dash.sales`,
+ * Dashboards. My dashboard (`/dashboard/me`) is where a person who does the work lands: their
+ * own pending work, their team's, and what is overdue. Then six pages, each behind its own permission (`dash.overview`, `dash.sales`,
  * `dash.delivery`, `dash.team`, `dash.attendance`, `dash.clients`), and Work, which any of the
  * three about work opens (`seesWorkDashboard`) and which is the one the database-backed app
  * has: it reads only tasks, clients and plans. The shell refuses a
@@ -13,6 +14,7 @@ import { buttonClass, EmptyState, PageHeader } from '@/ui';
 import Attendance from './Attendance';
 import ClientHealth from './ClientHealth';
 import Delivery from './Delivery';
+import Mine from './Mine';
 import Overview from './Overview';
 import Sales from './Sales';
 import Team from './Team';
@@ -46,6 +48,7 @@ export default function Dashboard() {
       <Route path="attendance" element={<Attendance />} />
       <Route path="clients" element={<ClientHealth />} />
       <Route path="work" element={<Work />} />
+      <Route path="me" element={<Mine />} />
       <Route path="*" element={<NoSuchDashboard />} />
     </Routes>
   );

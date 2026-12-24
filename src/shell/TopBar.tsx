@@ -1,6 +1,6 @@
 /**
  * The bar above every page: the page's title, one search box for everything, the page's
- * own buttons, today's check-in and the bell.
+ * own buttons, the timer that is running and the bell. (Today's check-in is in the sidebar.)
  */
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { Bell, BellOff, Briefcase, Building2, CalendarCheck, Check, FileText, Home, KanbanSquare, LogIn, LogOut, Search, UserRound, type LucideIcon } from 'lucide-react';
@@ -204,90 +204,6 @@ function GlobalSearch() {
   );
 }
 
-// ---------------------------------------------------------------- today's check-in
-
-function useGeo(): () => Promise<{ lat: number | null; lng: number | null }> {
-  return () =>
-    new Promise((resolve) => {
-      if (typeof navigator === 'undefined' || !navigator.geolocation) return resolve({ lat: null, lng: null });
-      // A refused or slow location never blocks a check-in: the record simply has no place on it.
-      const timer = window.setTimeout(() => resolve({ lat: null, lng: null }), 4000);
-      navigator.geolocation.getCurrentPosition(
-        (p) => {
-          window.clearTimeout(timer);
-          resolve({ lat: p.coords.latitude, lng: p.coords.longitude });
-        },
-        () => {
-          window.clearTimeout(timer);
-          resolve({ lat: null, lng: null });
-        },
-        { timeout: 3500, maximumAge: 60_000 },
-      );
-    });
-}
-
-function CheckInButton() {
-  const v = useView();
-  const run = useAct();
-  const geo = useGeo();
-  const navigate = useNavigate();
-  if (!v.can('attendance.view')) return null;
-  const today = v.attendance.find((a) => a.userId === v.me && a.date === v.today);
-  const onLeave = (v.away.get(v.me)?.get(v.today) ?? 0) >= 1;
-  const working = v.isWorkingFor(v.me)(v.today);
-
-  if (!today) {
-    if (onLeave) {
-      return (
-        <Tooltip label="You are on approved leave today">
-          <span className="flex h-[38px] flex-none items-center gap-1.5 rounded-btn border border-line bg-white px-3 text-sm font-medium text-ink2">
-            <Icon icon={CalendarCheck} size={15} />
-            On leave
-          </span>
-        </Tooltip>
-      );
-    }
-    const start = (mode: 'office' | 'home') => async () => {
-      const at = await geo();
-      await run(() => checkIn({ mode, ...at }), mode === 'home' ? 'Checked in, working from home' : 'Checked in');
-    };
-    return (
-      <Menu
-        align="end"
-        width={210}
-        trigger={
-          <Button variant={working ? 'dark' : 'outline'} icon={LogIn} loading={run.pending}>
-            Check in
-          </Button>
-        }
-        items={[{ heading: working ? 'Where are you today?' : 'Not a working day for you' }, { label: 'At the office', icon: Building2, onSelect: start('office') }, { label: 'Working from home', icon: Home, onSelect: start('home') }, 'separator', { label: 'My attendance', icon: CalendarCheck, onSelect: () => navigate('/hr/attendance') }]}
-      />
-    );
-  }
-  if (!today.out) {
-    const out = async () => {
-      const at = await geo();
-      await run(() => checkOut(at), 'Checked out');
-    };
-    return (
-      <Tooltip label={`In since ${fmtClock(today.in.at, v.tz)}${today.mode === 'home' ? ', working from home' : ''}`}>
-        <Button variant="outline" icon={LogOut} onClick={out} loading={run.pending}>
-          Check out
-          <span className="num font-normal text-ink3">{fmtClock(today.in.at, v.tz)}</span>
-        </Button>
-      </Tooltip>
-    );
-  }
-  return (
-    <Tooltip label="Today is recorded. HR can correct it if it is wrong.">
-      <button type="button" onClick={() => navigate('/hr/attendance')} className="num flex h-[38px] flex-none items-center gap-1.5 rounded-btn border border-line bg-white px-3 text-sm font-medium text-ink2 hover:bg-bg">
-        <Icon icon={Check} size={15} className="text-green" />
-        {fmtClock(today.in.at, v.tz)} – {fmtClock(today.out.at, v.tz)}
-      </button>
-    </Tooltip>
-  );
-}
-
 // ---------------------------------------------------------------- the timer that is running
 
 /**
@@ -395,7 +311,6 @@ export function TopBar() {
       <GlobalSearch />
       <PageHeaderSlot part="actions" />
       <RunningTimer />
-      {isLive('/hr/attendance') ? <CheckInButton /> : null}
       <Notifications />
     </header>
   );

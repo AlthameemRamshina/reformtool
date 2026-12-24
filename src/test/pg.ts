@@ -84,6 +84,15 @@ export async function seedDb(db: PGlite, tables: Tables): Promise<void> {
   });
 }
 
+/**
+ * Tell the database what time it is. The tests run on a pinned date, and a check-in is held to
+ * the database's clock: this is the one row the clock reads before it reads the real one.
+ */
+export async function setDbClock(db: PGlite, ts: string | null): Promise<void> {
+  await db.query(`delete from app.clock_override`);
+  if (ts) await db.query(`insert into app.clock_override (at) values ($1)`, [ts]);
+}
+
 /** Make a sign-in for one person and tie it to them: what scripts/workspace.mjs does for someone added later. */
 export async function giveSignIn(db: PGlite, userId: ID, email: string): Promise<void> {
   await db.query(`insert into auth.users (id, email) values ($1, $2)`, [authIdOf(userId), email]);

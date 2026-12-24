@@ -307,6 +307,34 @@ Rules the actions enforce, whatever a screen offers:
   (`timersOf`): the foot of a kanban card, a row of My work, the Time tab, a line of today's
   report, the top bar while one runs, and, for whoever is handed that person's time, a pill on
   the card saying it is being timed now.
+- **My dashboard is home for the people who do the work.** `/dashboard/me` (`features/dashboard/Mine.tsx`,
+  counted by `myDash` in `mineCalc.ts`) is for anyone whose role opens tasks except the owner
+  (`seesMyDashboard`): first what is in their own hands (their turn, or helping: `inMyHands`),
+  then every other open task they may open ("my team's work", which their boards and role
+  already decide), then two cards switched together by one control (`?of=team`): what is
+  overdue, and the month's deliverables by client, read as their own (the deliverables they
+  are on) or their team's (each client's whole month, from `agencyMonth`). `homeFor` lands a
+  person there, unless they have another dashboard and no work in hand and are not a team
+  lead: someone who looks after everybody's work lands on the dashboard about everyone's.
+- **Today's check-in is in the sidebar,** above the person's name (`shell/CheckIn.tsx`), on every
+  page. It writes through `checkIn` / `checkOut`, as the Attendance page does.
+- **A person asks for their own attendance to be corrected; someone else answers.** Nobody
+  corrects their own day but the owner. `requestCorrection` makes a `Correction` (the day, the
+  times it should have, what happened), one waiting per day; whoever holds `attendance.manage`
+  and sees that person's attendance approves it (`decideCorrection`), which writes those
+  times onto the day through the same code as `regulariseAttendance` with the old times kept,
+  or declines it with a reason. A request is read by its own person and by whoever corrects
+  attendance (`v.corrections`). On screen: the day's dialog, "Ask for a correction" on a
+  person's own Attendance page, and the Corrections tab (`?view=requests`) for whoever answers.
+- **Payroll is worked out, never stored.** `payLine` (`domain/payroll.ts`): the monthly salary
+  for the calendar days of the month the person was employed, less the days of pay attendance
+  says were lost (`summarize`'s `lop`: absences, half days, unpaid leave, the late-mark rule),
+  a day being the salary over the month's calendar days. Days before `attendanceFrom` are
+  never held against anyone. `/hr/payroll` needs `people.salary` and all of `attendance.view`;
+  setting a salary there is `updatePerson`, so it needs `people.manage` as well.
+- **Assets are kept by whoever manages people** (`people.manage`): what the company owns, who
+  has each thing and since when, what it cost, and its bill as a link (`saveAsset`,
+  `removeAsset`, `/hr/assets`). Nobody else is handed the list, the holder included.
 - **The Work dashboard counts from the task lists' own readings.** `workDash` in
   `features/dashboard/workCalc.ts`: each open task is in one stage kind and on one row, the row
   of whoever's turn it is (`holderOf`; scheduled and finished work goes to whoever made it),
@@ -364,11 +392,11 @@ Rules the actions enforce, whatever a screen offers:
 
 | Area | Routes |
 |---|---|
-| Dashboard | `/dashboard`, `/dashboard/sales`, `/dashboard/delivery`, `/dashboard/team`, `/dashboard/attendance`, `/dashboard/clients`, `/dashboard/work` |
+| Dashboard | `/dashboard/me`, `/dashboard`, `/dashboard/sales`, `/dashboard/delivery`, `/dashboard/team`, `/dashboard/attendance`, `/dashboard/clients`, `/dashboard/work` |
 | Leads | `/leads`, `/leads/pipeline`, `/leads/follow-ups`, `/leads/quotations`, `/leads/quotations/:id` |
 | Projects | `/projects`, `/projects/board/:slug`, `/projects/my-work`, `/projects/reports`, `/projects/calendar`, `/projects/pr`, `/projects/shoots` |
 | Clients | `/clients`, `/clients/:id`, `/clients/plans`, `/clients/approvals`, `/clients/invoices`, `/clients/invoices/:id`, `/clients/receipts` |
-| HR | `/hr/people`, `/hr/people/:userId`, `/hr/attendance`, `/hr/leave`, `/hr/calendar`, `/hr/holidays`, `/hr/hiring`, `/hr/expenses` |
+| HR | `/hr/people`, `/hr/people/:userId`, `/hr/attendance`, `/hr/leave`, `/hr/payroll`, `/hr/assets`, `/hr/calendar`, `/hr/holidays`, `/hr/hiring`, `/hr/expenses` |
 | Settings | `/settings/workspace`, `/settings/people`, `/settings/roles`, `/settings/boards`, `/settings/catalogue`, `/settings/leads`, `/settings/hr`, `/settings/audit` |
 | Platform | `/platform` |
 | Public (no sign-in) | `/a/:token` client approval, `/q/:token` quotation, `/apply/:tenantSlug/:openingSlug` job application |
@@ -403,7 +431,7 @@ renders its own nested `<Routes>`, relative to where it is mounted.
 | `/projects/pr`, `/projects/shoots` | `features/desk/PrTracker`, `features/desk/Shoots` |
 | `/clients`, `/clients/:id`, `/clients/plans`, `/clients/approvals`, `/a/:token` | `features/clients`, `features/clients/PublicApproval` |
 | `/clients/invoices/*`, `/clients/receipts/*` | `features/billing/Invoices`, `features/billing/Receipts` |
-| `/hr/people`, `/hr/attendance`, `/hr/leave`, `/hr/calendar`, `/hr/holidays` | `features/hr` |
+| `/hr/people`, `/hr/attendance`, `/hr/leave`, `/hr/payroll`, `/hr/assets`, `/hr/calendar`, `/hr/holidays` | `features/hr` |
 | `/hr/hiring/*`, `/hr/expenses/*`, `/apply/:tenantSlug/:openingSlug` | `features/desk/Hiring`, `features/desk/Expenses`, `features/desk/PublicApply` |
 | `/settings/*`, `/platform` | `features/settings`, `features/settings/Platform` |
 | `?task=<id>`, `?lead=<id>` (drawers) | `features/projects/TaskDrawer`, `features/leads/LeadDrawer`: `({ id, onClose }: GlobalDrawerProps)` |
@@ -468,7 +496,8 @@ exact input types.
 - **timer.ts** — `startTimer(taskId)` `pauseTimer(logId)` `stopTimer(logId)` (null when under a
   minute was counted and nothing kept)
 - **production.ts** — `saveShoot` `setShootStatus` `saveMediaContact` `archiveMediaContact`
-- **hr.ts** — attendance `checkIn` `checkOut` `regulariseAttendance` `removeAttendance` ·
+- **hr.ts** — attendance `checkIn` `checkOut` `regulariseAttendance` `removeAttendance` · corrections
+  `requestCorrection` `decideCorrection` `cancelCorrection` ·
   leave `requestLeave` `decideLeave` `cancelLeave` `adjustLeave` `removeLeaveAdjustment` ·
   `saveHoliday` `removeHoliday` · company days `saveCompanyDay` `removeCompanyDay` · people `invitePerson` `updatePerson`
   `invitationHolds` (sync: what already names an invited person) `withdrawInvite` (only an
@@ -477,6 +506,7 @@ exact input types.
   `removePersonDocument` · hiring `saveOpening` `setOpeningStatus` `addCandidate`
   `updateCandidate` `deleteCandidate` · public `openingBySlug` `applyToOpening` · expenses
   `submitExpense` `updateExpense` `deleteExpense` `decideExpense` `reimburseExpense`
+- **assets.ts** — `saveAsset` `removeAsset`
 - **access.ts** — `setPersonAccess` (role, permissions of their own and boards in one step:
   all of it is saved or none) `setPersonRole` `setBoardPeople` (the whole list of who is on
   a board)
@@ -529,15 +559,23 @@ switched on yet". Live since 7 December 2026: the daily work reports (migration
 `20261206010000_work_reports.sql`, applied that day before the code was pushed, since the app
 saves reports to a table the database must already have) and the Work dashboard, which needed
 no migration. A later migration goes out the same way: `scripts/with-env.sh supabase db push`
-first, then the push. Live since 11 December 2026: the timer on tasks (migration
+first, then the push. Live since 24 December 2026: HR in the database (attendance,
+corrections, leave, payroll, assets; migration `20261224000000_hr.sql`), My dashboard and the
+check-in in the sidebar. A workspace that was in the database before HR also needed its leave
+types and the first day attendance counts from, so nobody reads as absent, and loses pay,
+for the days before anyone could check in: `20261224010000_hr_start.sql` gave Reform Media
+both that day (5 leave types; attendance from 24 December, where it had been 5 December).
+`workspace.mjs start-hr <YYYY-MM-DD>` does the same by hand. Live since 11 December 2026: the
+timer on tasks (migration
 `20261211000000_own_time_entries.sql`, applied that day before the code was pushed: without
 it someone taken off a task while their timer runs could not stop it).
 
 **Two builds, one codebase.** `isRemote()` (`data/remote/config.ts`) is true only in a build
 made with `VITE_BACKEND=supabase` (`npm run build:live`). `isLive(path)` says whether a page
-works from the database: `/dashboard/work`, `/projects/**` (work reports included),
-`/clients/**` except its invoices, receipts and approvals, and Settings' workspace, people,
-roles, boards and audit pages. A page that is
+works from the database: `/dashboard/me`, `/dashboard/work`, `/projects/**` (work reports
+included), `/clients/**` except its invoices, receipts and approvals, HR's attendance, leave,
+payroll, people, assets, calendar and holidays (not expenses or hiring), and Settings'
+workspace, people, roles, boards, attendance-and-leave rules and audit pages. A page that is
 live can still hold a part that is not (a client's Notes and Billing tabs, the billing
 fields of the client form): those ask `isLive('/clients/invoices')` and stay away. `visibleNav`, `canOpen`, the settings list and the search all ask it. The demo
 tools, "view as", the moved clock, the check-in button and the public links' pages belong to
@@ -592,6 +630,27 @@ commit is sent on.
   `app.may_write` again with the rule for a report: only its writer, it stays with its day, and
   once handed in it is neither taken back nor removed. A migration that changes `may_write`
   restates the whole function.
+- `…_hr.sql` puts HR in the database: `attendance`, `corrections`, `leave_requests`,
+  `leave_adjustments`, `leave_types` and `assets`. Read rules are the twins of
+  `canSeeAttendance`, `canSeeLeave` and `canDecideLeave` (`app.see_attendance`,
+  `app.see_leave`, `app.decide_leave`). Two things reach people who may not read a row whole,
+  because the View works them out from every row: an approved leave request goes to everyone
+  else as its dates alone (`app.mask_leave`: no reason, and its type only for someone who sees
+  that person's attendance), which is what `v.away` is made of; and a record that is blanked
+  still carries the birthday's day and month (`app.blank_hr`). The write rules: a person
+  checks themselves in and out and changes nothing else about the day
+  (`app.may_write_attendance`); **the times of a check-in and a check-out are held to the
+  database's clock** (`app.clock()`, within ten minutes), and a check-in is for the day that
+  moment falls on in the workspace's timezone, so a wrong or wound-back computer clock is
+  refused in words; a day is corrected only by someone else who holds `attendance.manage`;
+  nobody decides their own leave or answers their own correction, and what was asked for
+  cannot be rewritten by whoever answers; leave types go with `settings.hr`; adjustments and
+  assets with `people.manage`. One mark per person and day, and one waiting correction per
+  person and day, are unique indexes. `app.clock_override` is an always-empty table the tests
+  use to tell the database what time it is on their pinned day (`setDbClock` in `test/pg.ts`).
+- `…_hr_start.sql` is HR's first day in a workspace that was already here: the leave types the
+  app starts every workspace with, where there are none, and attendance counted from the day
+  it runs. It does nothing on an empty database, and says what it did.
 - `…_own_time_entries.sql` makes a person's time entries their own, which the timer needs: an
   entry is changed only by the person whose time it is (before, anyone on the task could take
   one over by writing their name on it); an entry that stays on its task is its person's to
@@ -640,6 +699,7 @@ scripts/with-env.sh node scripts/workspace.mjs people      # who can sign in, an
 scripts/with-env.sh node scripts/workspace.mjs password <email>   # set someone's password (typed at a hidden prompt)
 scripts/with-env.sh node scripts/workspace.mjs email <from> <to>  # change someone's sign-in email
 scripts/with-env.sh node scripts/workspace.mjs check       # the rules, tested on the real database
+scripts/with-env.sh node scripts/workspace.mjs start-hr <YYYY-MM-DD>   # the leave types if there are none, and the day attendance counts from
 ```
 
 `seed` does nothing to a database that already holds a workspace, and makes a sign-in for
@@ -662,7 +722,9 @@ through the API does. `data/remote/sync.test.ts` proves that every sample person
 tenants is handed exactly the View the in-browser store builds for them, and that the walls
 hold, and walks a new client from its work period and deliverables to the month's tasks on
 their boards; and writes a day's report, reads it as its writer, the owner, a lead and a stranger, and tries
-every forged change to one; and runs a timer through start, pause and stop, tries to take over someone's
+every forged change to one; and checks a person in and out against the database's clock, forges every other change
+to a day, asks for a correction and has it answered, asks for leave and reads it as the dates alone from another desk,
+and keeps the assets from everyone but who manages people; and runs a timer through start, pause and stop, tries to take over someone's
 entry, and stops a timer after its owner was taken off the task; `signins.test.ts` covers the owner's sign-in functions with real password
 hashing; `live.test.ts` covers arriving, sign-in, sign-out, the monthly run and the navigation;
 `starting.test.ts` loads Reform's real rows the way `seed` does; `supabase.test.ts` runs the
@@ -681,9 +743,11 @@ fails until it is.
   first password there and tells them; nothing is emailed. Adding someone who already has a seat in
   another tenant by the same email is refused (the browser cannot see the other tenant's
   people); that needs a server-side "find or create".
-- Every area but Projects and Clients, and with them the other system jobs (retainer
+- Leads, money and the older dashboards, and with them the other system jobs (retainer
   invoices, renewal and lead reminders). Of Clients: invoices, receipts, the approvals page
-  and a client's notes. `clock.ts` is still the browser's clock for the times written on rows.
+  and a client's notes. Of HR: expenses and hiring. `clock.ts` is still the browser's clock for
+  the times written on rows; a check-in and a check-out are the exception, held to the
+  database's own.
 - Live updates are by asking every 20 seconds, not pushed.
 
 ## Starting data

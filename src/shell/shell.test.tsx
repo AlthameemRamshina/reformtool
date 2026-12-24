@@ -46,12 +46,14 @@ describe('what each role is shown', () => {
     expect(screen.getByRole('link', { name: 'Settings' })).toBeInTheDocument();
   });
 
-  it('a designer is shown their work and HR, and nothing of leads, money or settings', async () => {
+  it('a designer is shown their own dashboard, their work and HR, and nothing of leads, money or settings', async () => {
     const { url } = await openApp('/', 'u_anjali');
     const n = await screen.findByRole('navigation', { name: 'Main' });
-    await waitFor(() => expect(url()).toBe('/projects/my-work'));
+    // She lands on her own dashboard, the only one her role has.
+    await waitFor(() => expect(url()).toBe('/dashboard/me'));
     expect(within(n).queryByRole('link', { name: /^Leads/ })).not.toBeInTheDocument();
-    expect(within(n).queryByRole('link', { name: /^Dashboard/ })).not.toBeInTheDocument();
+    expect(within(n).getByRole('link', { name: /^Dashboard/ })).toBeInTheDocument();
+    expect(within(n).getByRole('link', { name: /^HR/ })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Settings' })).not.toBeInTheDocument();
     expect(within(n).getByRole('link', { name: /^Projects/ })).toBeInTheDocument();
   });
@@ -59,7 +61,7 @@ describe('what each role is shown', () => {
   it('a typed address the role does not open is refused, not just hidden', async () => {
     await openApp('/settings/roles', 'u_anjali');
     expect(await screen.findByText('You do not have access to this page')).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: 'Go to my home' })).toHaveAttribute('href', '/projects/my-work');
+    expect(screen.getByRole('link', { name: 'Go to my home' })).toHaveAttribute('href', '/dashboard/me');
   });
 
   it('never links to a page it would refuse, for any member', () => {

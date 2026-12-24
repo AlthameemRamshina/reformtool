@@ -18,7 +18,7 @@ import type { CapacityCtx } from '@/domain/capacity';
 import { leaveMap } from '@/domain/leave';
 import { can, scopeOf, type PermissionKey, type Scope } from '@/domain/permissions';
 import { isWorkingDay, type WorkCalendar } from '@/domain/plans';
-import type { Allocation, Approval, Attendance, AuditEntry, Board, Candidate, Client, ClientNote, CompanyDay, Expense, ExpenseCategory, FileLink, FollowUp, Holiday, ID, Industry, Invoice, ISODate, Lead, LeadEvent, LeadSource, LeadStage, LeaveAdjustment, LeaveRequest, LeaveType, LostReason, MediaContact, Member, MonthKey, Notification, Opening, Package, PlanVersion, Quotation, Receipt, Retainer, Role, SavedView, Service, Session, Shift, Shoot, Stage, StageKind, Tables, Task, TaskComment, TaskEvent, Tenant, TimeLog, Tone, User, WorkReport } from '@/domain/types';
+import type { Allocation, Approval, Asset, Attendance, AuditEntry, Board, Candidate, Client, ClientNote, CompanyDay, Correction, Expense, ExpenseCategory, FileLink, FollowUp, Holiday, ID, Industry, Invoice, ISODate, Lead, LeadEvent, LeadSource, LeadStage, LeaveAdjustment, LeaveRequest, LeaveType, LostReason, MediaContact, Member, MonthKey, Notification, Opening, Package, PlanVersion, Quotation, Receipt, Retainer, Role, SavedView, Service, Session, Shift, Shoot, Stage, StageKind, Tables, Task, TaskComment, TaskEvent, Tenant, TimeLog, Tone, User, WorkReport } from '@/domain/types';
 import { eachDay, monthKey } from '@/lib/dates';
 import { indexBy } from '@/lib/util';
 import { calendarOf, defaultShift, shiftFor, stageIndex } from './derive';
@@ -114,6 +114,10 @@ export interface View {
   allocations: Allocation[];
   expenses: Expense[];
   attendance: Attendance[];
+  /** Requests to put a day of attendance right: the viewer's own, and, for someone who corrects attendance, those of the people whose attendance they see. */
+  corrections: Correction[];
+  /** What the company owns and who has it. Only for whoever manages people. */
+  assets: Asset[];
   leaveRequests: LeaveRequest[];
   leaveAdjustments: LeaveAdjustment[];
   openings: Opening[];
@@ -277,6 +281,9 @@ export function buildView(tables: Tables, session: Session, today: ISODate, vers
 
   // ---- people
   const attendance = mine(tables.attendance, tid).filter((a) => canSeeAttendance(access, a.userId));
+  const corrects = has('attendance.manage');
+  const corrections = mine(tables.corrections, tid).filter((r) => r.userId === me || (corrects && canSeeAttendance(access, r.userId)));
+  const assets = has('people.manage') ? mine(tables.assets, tid) : [];
   const allLeave = mine(tables.leaveRequests, tid);
   const leaveRequests = allLeave.filter((r) => canSeeLeave(access, r.userId) || canDecideLeave(access, r.userId));
   // Whoever sees a person's requests sees the adjustments too: a balance read without them is the wrong number to decide on.
@@ -390,6 +397,8 @@ export function buildView(tables: Tables, session: Session, today: ISODate, vers
     allocations,
     expenses,
     attendance,
+    corrections,
+    assets,
     leaveRequests,
     leaveAdjustments,
     openings,

@@ -11,6 +11,7 @@ import { deleteView } from '@/data/actions';
 import type { SavedView } from '@/domain/types';
 import { cn, sortBy } from '@/lib/util';
 import { Avatar, confirm, Icon, Menu, Tooltip, type MenuEntry } from '@/ui';
+import { SidebarCheckIn } from './CheckIn';
 import { canOpen, visibleNav, type NavItem, type VisibleSection } from './nav';
 import { PasswordDialog } from './Password';
 import { countView, isViewActive, SaveViewDialog } from './views';
@@ -272,6 +273,7 @@ export function Sidebar({ folded, onFold, onDemo }: SidebarProps) {
         </div>
         <div className="flex-1" />
         {settings ? <FoldedSection section={settings} v={v} active={activeKey === 'settings'} current={current} /> : null}
+        {isLive('/hr/attendance') ? <SidebarCheckIn folded /> : null}
         <UserCard v={v} folded onDemo={onDemo} />
       </>
     );
@@ -329,6 +331,7 @@ export function Sidebar({ folded, onFold, onDemo }: SidebarProps) {
             </Link>
           </nav>
         ) : null}
+        {isLive('/hr/attendance') ? <SidebarCheckIn folded={false} /> : null}
         <UserCard v={v} folded={false} onDemo={onDemo} />
       </>
     );

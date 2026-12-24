@@ -8,7 +8,7 @@
  */
 import type { ID, TableName } from '@/domain/types';
 
-/** The tables that live in the database today: the Projects area and what it stands on. */
+/** The tables that live in the database today: the Projects area, HR, and what they stand on. */
 export const SYNCED = [
   'tenants',
   'users',
@@ -21,6 +21,7 @@ export const SYNCED = [
   'shifts',
   'holidays',
   'companyDays',
+  'leaveTypes',
   'clients',
   'retainers',
   'planVersions',
@@ -30,6 +31,11 @@ export const SYNCED = [
   'taskComments',
   'timeLogs',
   'workReports',
+  'attendance',
+  'corrections',
+  'leaveRequests',
+  'leaveAdjustments',
+  'assets',
   'approvals',
   'shoots',
   'mediaContacts',

@@ -7,6 +7,7 @@
 //   scripts/with-env.sh node scripts/workspace.mjs password <email>
 //   scripts/with-env.sh node scripts/workspace.mjs email <from> <to>
 //   scripts/with-env.sh node scripts/workspace.mjs check
+//   scripts/with-env.sh node scripts/workspace.mjs start-hr <YYYY-MM-DD>
 //
 // It works with the project's own Supabase login from .env.local (through with-env.sh) and
 // talks to nothing else. No key or password is printed or written anywhere; a password is
@@ -414,15 +415,42 @@ async function check() {
   if (failed) process.exitCode = 1;
 }
 
+// ---------------------------------------------------------------- start-hr
+
+/**
+ * What HR needs the day it goes live in a workspace that was seeded before HR was in the
+ * database: the leave types (only where there are none), and the first day attendance counts
+ * from, so nobody reads as absent on the days before anyone could check in.
+ */
+async function startHr(from) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from ?? '') || Number.isNaN(Date.parse(from))) stop('From which day is attendance counted? start-hr <YYYY-MM-DD>');
+  const tenants = await sql(`select id, data->>'name' as name, data->'settings'->>'attendanceFrom' as since from app.tenants order by seq`);
+  if (tenants.length !== 1) stop(`This is for a database with one workspace; this one has ${tenants.length}.`);
+  const [t] = tenants;
+  const [{ n }] = await sql(`select count(*)::int as n from app.leave_types where tenant_id = $1`, [t.id]);
+  if (n > 0) console.log(`${t.name} already has ${n} leave type${n === 1 ? '' : 's'}. They were left as they are.`);
+  else {
+    const { laterRows, seedStatement } = await app();
+    const { query, doc } = seedStatement(laterRows());
+    const [counts] = await sql(query, [JSON.stringify(doc)]);
+    console.log(`Leave types added: ${counts.leave_types}. The owner changes them in Settings → Attendance and leave rules.`);
+  }
+  if (t.since === from) console.log(`Attendance is already counted from ${from}.`);
+  else {
+    await sql(`update app.tenants set data = jsonb_set(data, '{settings,attendanceFrom}', to_jsonb($2::text)) where id = $1`, [t.id, from]);
+    console.log(`Attendance is counted from ${from}${t.since ? ` (it was ${t.since})` : ''}. Days before it are not held against anyone.`);
+  }
+}
+
 // ---------------------------------------------------------------- command line
 
-const COMMANDS = { seed, people, password, email, check };
+const COMMANDS = { seed, people, password, email, check, 'start-hr': startHr };
 
 async function main() {
   const [name, ...args] = process.argv.slice(2);
   const run = COMMANDS[name];
   if (!run) {
-    console.log('usage: scripts/with-env.sh node scripts/workspace.mjs <seed | people | password <email> | email <from> <to> | check>');
+    console.log('usage: scripts/with-env.sh node scripts/workspace.mjs <seed | people | password <email> | email <from> <to> | check | start-hr <YYYY-MM-DD>>');
     process.exitCode = name ? 2 : 0;
     return;
   }

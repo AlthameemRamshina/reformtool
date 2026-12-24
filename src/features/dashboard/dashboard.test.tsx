@@ -464,7 +464,7 @@ describe('who sees what', () => {
 
     await openApp('/dashboard/delivery', 'u_meera');
     await tiles('December so far');
-    expect(tabs()).toEqual(['Delivery', 'Team', 'Work']);
+    expect(tabs()).toEqual(['My dashboard', 'Delivery', 'Team', 'Work']);
     closeApp();
 
     await openApp('/dashboard/clients', 'u_ramesh');

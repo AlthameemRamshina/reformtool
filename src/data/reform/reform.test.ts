@@ -477,7 +477,8 @@ describe('Reform Media’s workspace: who sees what', () => {
     expect(new Set(v.tasks.map((t) => v.board(t.boardId)?.name))).toEqual(new Set(['Posters']));
     expect(v.scope('tasks.edit')).toBe('own');
     for (const key of ['invoices.view', 'leads.view', 'people.salary', 'settings.roles', 'tasks.assign', 'dash.overview'] as const) expect(v.can(key), key).toBe(false);
-    expect(homeFor(v)).toBe('/projects/my-work');
+    // Home is their own dashboard: what is in their hands, and what else is open on their board.
+    expect(homeFor(v)).toBe('/dashboard/me');
     expect(canOpen(v, '/settings/roles')).toBe(false);
   });
 });

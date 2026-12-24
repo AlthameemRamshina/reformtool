@@ -130,7 +130,8 @@ describe('the front door of the database-backed app', () => {
     expect(side.queryByText('Leads')).not.toBeInTheDocument();
     expect(await side.findByText('Clients')).toBeInTheDocument();
     expect(side.queryByText('Invoices')).not.toBeInTheDocument();
-    expect(side.queryByText('HR')).not.toBeInTheDocument();
+    // HR is in the database: attendance and leave, people, payroll and assets.
+    expect(await side.findByText('HR')).toBeInTheDocument();
     expect(await side.findByText('Dashboard')).toBeInTheDocument();
     expect(side.queryByText('Sales')).not.toBeInTheDocument();
 

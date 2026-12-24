@@ -5,6 +5,7 @@ export * from './reports';
 export { pauseTimer, startTimer, stopTimer } from './timer';
 export * from './production';
 export * from './hr';
+export * from './assets';
 export * from './access';
 export * from './money';
 export * from './settings';
