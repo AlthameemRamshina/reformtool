@@ -559,9 +559,15 @@ switched on yet". Live since 7 December 2026: the daily work reports (migration
 `20261206010000_work_reports.sql`, applied that day before the code was pushed, since the app
 saves reports to a table the database must already have) and the Work dashboard, which needed
 no migration. A later migration goes out the same way: `scripts/with-env.sh supabase db push`
-first, then the push. Live since 24 December 2026: HR in the database (attendance,
-corrections, leave, payroll, assets; migration `20261224000000_hr.sql`), My dashboard and the
-check-in in the sidebar. A workspace that was in the database before HR also needed its leave
+first, then the push. Live since 24 December 2026 (commit ae2375f): HR in the database
+(attendance, corrections, leave, payroll, assets; migration `20261224000000_hr.sql`), My
+dashboard and the check-in in the sidebar. Vercel at first refused to build that commit:
+every deployment of `reformtool-qxml` failed at once with "Resource provisioning failed",
+because the Supabase database connected from Vercel's side on 5 December
+(`supabase-rose-brush`, which the app never reads) had been suspended. Its connection to the
+project was removed that day, which took the integration's own environment variables with it
+and left the two the app reads; the commit was then deployed again. A deployment that fails
+in under a second with no build output is Vercel declining to build, not the code. A workspace that was in the database before HR also needed its leave
 types and the first day attendance counts from, so nobody reads as absent, and loses pay,
 for the days before anyone could check in: `20261224010000_hr_start.sql` gave Reform Media
 both that day (5 leave types; attendance from 24 December, where it had been 5 December).
