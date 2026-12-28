@@ -8,19 +8,25 @@
  * is laid over what is saved and kept apart from it (`Edits`), so an entry that arrives while
  * the page is open still shows. Nothing typed is saved until "Save draft" or "Submit report";
  * then all of it is, or none.
+ *
+ * A line can say when as well as how long: "From" and "To" by the clock. The timer fills them
+ * in by itself; typed in, they set the time spent to the length between them, which can still
+ * be corrected. A line the timer worked on in several stretches lists them, and typing the
+ * times over makes it one stretch.
  */
 import { useEffect, useMemo, useState, type MutableRefObject } from 'react';
-import { ChevronLeft, ChevronRight, ListPlus, Plus, Send, Trash2 } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ListPlus, Pencil, Plus, Send, Trash2 } from 'lucide-react';
 import { useAct, useNow, useView, type View } from '@/data';
 import { saveReport } from '@/data/actions';
 import { DAY_LIMIT_MIN, lateWords, reportDay, type ReportDay } from '@/domain/reports';
+import { cleanSpans, fmtSpans, spanMinutes, spanProblem } from '@/domain/spans';
 import { liveMinutes, timerState, type TimerState } from '@/domain/timer';
-import type { ID, ISODate, Task, TimeLog } from '@/domain/types';
+import type { ID, ISODate, Span, Task, TimeLog } from '@/domain/types';
 import { addDays, dateOfTs, endOfDayTs, fmtDayMonth, fmtDuration, fmtLong, fmtTime, plural, timeOfTs } from '@/lib/dates';
 import { cn, newId } from '@/lib/util';
 import { useOpenTask } from '@/shell/drawers';
 import { Ticking, TimerButtons, timersFor, useTaskTimer } from '@/widgets/TaskTimer';
-import { Banner, Button, Card, Combobox, DateInput, Dot, DurationInput, IconButton, Input, LinkButton, Pill, Textarea } from '@/ui';
+import { Banner, Button, Card, Combobox, DateInput, Dot, DurationInput, IconButton, Input, LinkButton, Pill, Textarea, TimeInput } from '@/ui';
 import { taskChoices, taskWords } from './lib';
 
 interface Line {
@@ -30,6 +36,13 @@ interface Line {
   /** The time the line would be saved with. For a timer that is running it is what is settled so far: the rest is still counting. */
   minutes: number | null;
   note: string;
+  /** When, by the clock: both, or both empty. */
+  from: string;
+  to: string;
+  /** The saved stretches, when the entry has more than one and they have not been typed over. */
+  many?: Span[] | null;
+  /** The times were typed here, or the line is new: they are saved as the line's stretch. Otherwise the entry keeps the stretches it has. */
+  clockTyped?: boolean;
   /** The saved entry behind the line, and how its timer stands. A line just added has neither. */
   entry?: TimeLog;
   timer?: TimerState;
@@ -40,6 +53,8 @@ interface Other {
   what: string;
   minutes: number | null;
   note: string;
+  from: string;
+  to: string;
 }
 interface Draft {
   lines: Line[];
@@ -53,7 +68,7 @@ interface Draft {
  * other work and the remarks once they are touched.
  */
 interface Edits {
-  lines: Record<ID, { minutes?: number | null; note?: string }>;
+  lines: Record<ID, { minutes?: number | null; note?: string; from?: string; to?: string }>;
   gone: ID[];
   added: Line[];
   other: Other[] | null;
@@ -65,10 +80,15 @@ function fromDay(day: ReportDay, today: ISODate, tz: string): Draft {
   return {
     lines: day.lines.map((l) => {
       const timer = timerState(l, today);
+      const spans = cleanSpans(l.spans);
+      const one = spans.length === 1 ? spans[0] : null;
       // A timer left running counted to the end of its day: that is the time on offer, there to be corrected.
-      return { key: l.id, id: l.id, taskId: l.taskId, minutes: timer === 'left' ? liveMinutes(l, endOfDayTs(l.date, tz), tz) : l.minutes, note: l.note, entry: l, timer };
+      return { key: l.id, id: l.id, taskId: l.taskId, minutes: timer === 'left' ? liveMinutes(l, endOfDayTs(l.date, tz), tz) : l.minutes, note: l.note, from: one?.from ?? '', to: one?.to ?? '', many: spans.length > 1 ? spans : null, entry: l, timer };
     }),
-    other: day.other.map((o) => ({ key: o.id, id: o.id, what: o.what, minutes: o.minutes, note: o.note })),
+    other: day.other.map((o) => {
+      const spans = cleanSpans(o.spans);
+      return { key: o.id, id: o.id, what: o.what, minutes: o.minutes, note: o.note, from: spans[0]?.from ?? '', to: spans[spans.length - 1]?.to ?? '' };
+    }),
     remarks: day.report?.remarks ?? '',
   };
 }
@@ -79,12 +99,23 @@ function laid(saved: Draft, e: Edits): Draft {
   const lines = saved.lines.filter((l) => !gone.has(l.id!)).map((l) => {
     const change = e.lines[l.id!];
     if (!change) return l;
-    return l.timer === 'running' ? { ...l, note: change.note ?? l.note } : { ...l, ...change };
+    if (l.timer === 'running') return { ...l, note: change.note ?? l.note };
+    const clockTyped = change.from !== undefined || change.to !== undefined;
+    return { ...l, ...change, ...(clockTyped ? { many: null, clockTyped } : {}) };
   });
   return { lines: [...lines, ...e.added], other: e.other ?? saved.other, remarks: e.remarks ?? saved.remarks };
 }
 
-const plain = (d: Draft) => JSON.stringify([d.lines.map((l) => [l.id ?? l.key, l.taskId, l.minutes, l.note.trim()]), d.other.map((o) => [o.id ?? o.key, o.what.trim(), o.minutes, o.note.trim()]), d.remarks.trim()]);
+const plain = (d: Draft) => JSON.stringify([d.lines.map((l) => [l.id ?? l.key, l.taskId, l.minutes, l.note.trim(), l.from, l.to, l.many ? 1 : 0]), d.other.map((o) => [o.id ?? o.key, o.what.trim(), o.minutes, o.note.trim(), o.from, o.to]), d.remarks.trim()]);
+
+/** Half-typed clock times: one of the two missing, or the end not after the start. Both empty is fine. */
+const clockOff = (x: { from: string; to: string }) => (x.from || x.to ? spanProblem(x.from, x.to) !== '' : false);
+/** What typing a time into "From" or "To" changes: the two times, and the time spent once they make a stretch. */
+function clockPatch(x: { from: string; to: string }, patch: { from?: string; to?: string }): { from: string; to: string; minutes?: number } {
+  const from = patch.from ?? x.from;
+  const to = patch.to ?? x.to;
+  return { from, to, ...(spanProblem(from, to) ? {} : { minutes: spanMinutes({ from, to }) }) };
+}
 
 /** "6 Dec, 6:10 pm" */
 export function whenWords(ts: string, tz: string): string {
@@ -105,9 +136,14 @@ export function StatePill({ day, tz }: { day: ReportDay; tz: string }) {
   return <Pill tone="neutral">Not handed in</Pill>;
 }
 
-/** Today's report has the timer's buttons at the end of each line; a day that is over has only the way to take a line off. */
-const ROW = 'grid grid-cols-[minmax(0,1.5fr)_118px_minmax(0,1.25fr)_32px] items-center gap-2';
-const ROW_TODAY = 'grid grid-cols-[minmax(0,1.5fr)_118px_minmax(0,1.25fr)_96px] items-center gap-2';
+/**
+ * A line is two rows: what, when and how long, then the remark under them. Today's report has
+ * the timer's buttons at the end of each line; a day that is over has only the way to take a line off.
+ */
+const ROW = 'grid grid-cols-[minmax(0,1fr)_112px_112px_104px_32px] items-center gap-2';
+const ROW_TODAY = 'grid grid-cols-[minmax(0,1fr)_112px_112px_104px_96px] items-center gap-2';
+/** The clock in a narrow cell: the browser's own picker button is left out, the time is typed. */
+const CLOCK = '[&_input::-webkit-calendar-picker-indicator]:hidden';
 
 /** The timer of one line of today's report: the same buttons the task's card has, acting on this entry. */
 function LineTimer({ task, entry }: { task: Task; entry: TimeLog }) {
@@ -159,27 +195,29 @@ export function Composer({ date, onDay, dirtyRef }: { date: ISODate; onDay: (d: 
   const empty = shown.lines.length + shown.other.length === 0;
 
   const problem =
-    shown.lines.some((l) => l.timer !== 'running' && !(l.minutes && l.minutes > 0)) || shown.other.some((o) => !(o.minutes && o.minutes > 0))
-      ? 'Enter the time spent on every line, like 1h 30m.'
-      : shown.other.some((o) => !o.what.trim())
-        ? 'Say what the other work was.'
-        : total > DAY_LIMIT_MIN
-          ? `A day has 24 hours, and this adds up to ${fmtDuration(total)}.`
-          : '';
+    shown.lines.some((l) => l.timer !== 'running' && clockOff(l)) || shown.other.some(clockOff)
+      ? 'Where a line says when, give both times: the start, and an end after it. Or leave both empty.'
+      : shown.lines.some((l) => l.timer !== 'running' && !(l.minutes && l.minutes > 0)) || shown.other.some((o) => !(o.minutes && o.minutes > 0))
+        ? 'Enter the time spent on every line, like 1h 30m.'
+        : shown.other.some((o) => !o.what.trim())
+          ? 'Say what the other work was.'
+          : total > DAY_LIMIT_MIN
+            ? `A day has 24 hours, and this adds up to ${fmtDuration(total)}.`
+            : '';
 
   const addTask = (taskId: string | null) => {
     if (!taskId) return;
     const key = newId('ln');
     setFresh(key);
-    setEdits((e) => ({ ...e, added: [...e.added, { key, taskId, minutes: null, note: '' }] }));
+    setEdits((e) => ({ ...e, added: [...e.added, { key, taskId, minutes: null, note: '', from: '', to: '', clockTyped: true }] }));
   };
   const others = (fn: (list: Other[]) => Other[]) => setEdits((e) => ({ ...e, other: fn(e.other ?? saved.other) }));
   const addOther = () => {
     const key = newId('ow');
     setFresh(key);
-    others((list) => [...list, { key, what: '', minutes: null, note: '' }]);
+    others((list) => [...list, { key, what: '', minutes: null, note: '', from: '', to: '' }]);
   };
-  const setLine = (l: Line, patch: { minutes?: number | null; note?: string }) =>
+  const setLine = (l: Line, patch: { minutes?: number | null; note?: string; from?: string; to?: string }) =>
     setEdits((e) => (l.id ? { ...e, lines: { ...e.lines, [l.id]: { ...e.lines[l.id], ...patch } } } : { ...e, added: e.added.map((x) => (x.key === l.key ? { ...x, ...patch } : x)) }));
   const dropLine = (l: Line) => setEdits((e) => (l.id ? { ...e, gone: [...e.gone, l.id] } : { ...e, added: e.added.filter((x) => x.key !== l.key) }));
   const setOther = (key: string, patch: Partial<Other>) => others((list) => list.map((o) => (o.key === key ? { ...o, ...patch } : o)));
@@ -193,8 +231,9 @@ export function Composer({ date, onDay, dirtyRef }: { date: ISODate; onDay: (d: 
     setTried(true);
     if (problem) return;
     const input = {
-      lines: shown.lines.map((l) => ({ id: l.id, taskId: l.taskId, minutes: l.minutes ?? 0, note: l.note })),
-      other: shown.other.map((o) => ({ id: o.id, what: o.what, minutes: o.minutes ?? 0, note: o.note })),
+      // A line's stretches are sent only where they were typed here: an entry the timer filled in keeps its own.
+      lines: shown.lines.map((l) => ({ id: l.id, taskId: l.taskId, minutes: l.minutes ?? 0, note: l.note, ...(l.clockTyped && l.timer !== 'running' ? { spans: l.from && l.to ? [{ from: l.from, to: l.to }] : [] } : {}) })),
+      other: shown.other.map((o) => ({ id: o.id, what: o.what, minutes: o.minutes ?? 0, note: o.note, spans: o.from && o.to ? [{ from: o.from, to: o.to }] : [] })),
       remarks: shown.remarks,
     };
     const done = submitted ? 'Report updated' : submit ? `Report for ${fmtDayMonth(date)} handed in` : 'Draft saved';
@@ -241,9 +280,10 @@ export function Composer({ date, onDay, dirtyRef }: { date: ISODate; onDay: (d: 
 
         <div>
           <div className={cn(today ? ROW_TODAY : ROW, 'border-b border-line2 pb-1.5 text-xs font-medium text-ink3')}>
-            <span>Task</span>
+            <span>Task, and what you did</span>
+            <span>From</span>
+            <span>To</span>
             <span>Time spent</span>
-            <span>Remark</span>
             <span />
           </div>
           {empty ? <p className="py-4 text-sm text-ink3">Nothing on this day yet. Pick the tasks you worked on below: a timer you start on a task, and time you log from one, show up here by themselves.</p> : null}
@@ -252,7 +292,8 @@ export function Composer({ date, onDay, dirtyRef }: { date: ISODate; onDay: (d: 
               const w = taskWords(v, l.taskId);
               const since = l.entry?.timer ? clock(l.entry.timer.since, v.tz) : '';
               return (
-                <li key={l.key} aria-label={w.title} data-timer={l.timer ?? undefined} className={cn(today ? ROW_TODAY : ROW, 'border-b border-line2 py-2')}>
+                <li key={l.key} aria-label={w.title} data-timer={l.timer ?? undefined} className="flex flex-col gap-1.5 border-b border-line2 py-2">
+                 <div className={today ? ROW_TODAY : ROW}>
                   <div className="min-w-0">
                     {w.task ? (
                       <LinkButton className="max-w-full truncate text-left font-medium" onClick={() => openTask(l.taskId)}>
@@ -267,6 +308,22 @@ export function Composer({ date, onDay, dirtyRef }: { date: ISODate; onDay: (d: 
                       {l.timer === 'running' ? <span className="flex-none font-medium text-green-d">· Timer running since {since}</span> : l.timer === 'paused' ? <span className="flex-none font-medium text-amber">· Timer paused at {since}</span> : l.timer === 'left' ? <span className="flex-none font-medium text-amber">· Timer left running</span> : null}
                     </div>
                   </div>
+                  {l.timer === 'running' ? (
+                    // The timer is writing this line's times: what it has counted before now is listed.
+                    <span className="col-span-2 text-xs text-ink3">{fmtSpans(l.entry?.spans) || 'The timer keeps the times'}</span>
+                  ) : l.many ? (
+                    <span className="col-span-2 flex items-center gap-1 text-xs text-ink2" data-testid="line-stretches">
+                      <span className="line-clamp-2 min-w-0 flex-1" title={fmtSpans(l.many)}>
+                        {fmtSpans(l.many)}
+                      </span>
+                      <IconButton icon={Pencil} label={`Type the times of ${w.title} yourself`} size="xs" variant="ghost" onClick={() => setLine(l, { from: l.many![0].from, to: l.many![l.many!.length - 1].to })} />
+                    </span>
+                  ) : (
+                    <>
+                      <TimeInput value={l.from} onChange={(from) => setLine(l, clockPatch(l, { from }))} aria-label={`${w.title}: from`} invalid={tried && clockOff(l)} className={CLOCK} />
+                      <TimeInput value={l.to} onChange={(to) => setLine(l, clockPatch(l, { to }))} aria-label={`${w.title}: to`} invalid={tried && clockOff(l)} className={CLOCK} />
+                    </>
+                  )}
                   {l.timer === 'running' && l.entry ? (
                     // The timer holds this line's time: it is typed over once the timer is paused or stopped.
                     <span className="flex h-9 items-center gap-1.5 rounded-ctl bg-mint px-2.5 text-base font-semibold text-green-d" title="Pause or stop the timer to type the time yourself">
@@ -276,11 +333,12 @@ export function Composer({ date, onDay, dirtyRef }: { date: ISODate; onDay: (d: 
                   ) : (
                     <DurationInput value={l.minutes} onChange={(m) => setLine(l, { minutes: m })} max={DAY_LIMIT_MIN} placeholder="1h 30m" aria-label={`Time spent on ${w.title}`} invalid={tried && !(l.minutes && l.minutes > 0)} autoFocus={fresh === l.key} />
                   )}
-                  <Input value={l.note} onChange={(e) => setLine(l, { note: e.target.value })} placeholder="What you did, anything to note" aria-label={`Remark on ${w.title}`} />
                   <span className="flex items-center justify-end">
                     {today && w.task && l.entry ? <LineTimer task={w.task} entry={l.entry} /> : null}
                     <IconButton icon={Trash2} label={`Take ${w.title} off the report`} size="xs" variant="ghost" onClick={() => dropLine(l)} />
                   </span>
+                 </div>
+                 <Input value={l.note} onChange={(e) => setLine(l, { note: e.target.value })} placeholder="What you did, anything to note" aria-label={`Remark on ${w.title}`} />
                 </li>
               );
             })}
@@ -288,20 +346,24 @@ export function Composer({ date, onDay, dirtyRef }: { date: ISODate; onDay: (d: 
           {shown.other.length ? (
             <ol aria-label="Other work" className="flex flex-col">
               {shown.other.map((o, i) => (
-                <li key={o.key} aria-label={o.what.trim() || `Other work ${i + 1}`} className={cn(today ? ROW_TODAY : ROW, 'border-b border-line2 py-2')}>
+                <li key={o.key} aria-label={o.what.trim() || `Other work ${i + 1}`} className="flex flex-col gap-1.5 border-b border-line2 py-2">
+                 <div className={today ? ROW_TODAY : ROW}>
                   <Input value={o.what} onChange={(e) => setOther(o.key, { what: e.target.value })} placeholder="What it was: a meeting, a client call" aria-label={`Other work ${i + 1}`} invalid={tried && !o.what.trim()} autoFocus={fresh === o.key} />
+                  <TimeInput value={o.from} onChange={(from) => setOther(o.key, clockPatch(o, { from }))} aria-label={`${o.what.trim() || `Other work ${i + 1}`}: from`} invalid={tried && clockOff(o)} className={CLOCK} />
+                  <TimeInput value={o.to} onChange={(to) => setOther(o.key, clockPatch(o, { to }))} aria-label={`${o.what.trim() || `Other work ${i + 1}`}: to`} invalid={tried && clockOff(o)} className={CLOCK} />
                   <DurationInput value={o.minutes} onChange={(m) => setOther(o.key, { minutes: m })} max={DAY_LIMIT_MIN} placeholder="30m" aria-label={`Time spent on ${o.what.trim() || `other work ${i + 1}`}`} invalid={tried && !(o.minutes && o.minutes > 0)} />
-                  <Input value={o.note} onChange={(e) => setOther(o.key, { note: e.target.value })} placeholder="Anything to note" aria-label={`Remark on ${o.what.trim() || `other work ${i + 1}`}`} />
                   <span className="flex items-center justify-end">
                     <IconButton icon={Trash2} label={`Take ${o.what.trim() || `other work ${i + 1}`} off the report`} size="xs" variant="ghost" onClick={() => others((list) => list.filter((x) => x.key !== o.key))} />
                   </span>
+                 </div>
+                 <Input value={o.note} onChange={(e) => setOther(o.key, { note: e.target.value })} placeholder="Anything to note" aria-label={`Remark on ${o.what.trim() || `other work ${i + 1}`}`} />
                 </li>
               ))}
             </ol>
           ) : null}
 
           <div className="mt-3 flex flex-wrap items-center gap-2">
-            <Combobox value={null} onChange={addTask} options={choices} searchable icon={Plus} placeholder="Add a task you worked on" label="Add a task you worked on" emptyText={taken.size ? 'No other task of yours to add.' : 'You are not on any task. Add what you did as other work.'} className="w-[340px]" width={420} />
+            <Combobox value={null} onChange={addTask} options={choices} searchable icon={Plus} placeholder="Add a task you worked on" label="Add a task you worked on" emptyText="You are not on any task. Add what you did as other work." className="w-[340px]" width={420} />
             <Button icon={ListPlus} onClick={addOther}>
               Add other work
             </Button>

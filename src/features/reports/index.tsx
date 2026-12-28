@@ -10,10 +10,11 @@
 import { useMemo, useRef, type ReactNode } from 'react';
 import { ClipboardList, Download } from 'lucide-react';
 import { useNow, useView, type View } from '@/data';
-import { blankDay, dayKey, GRAIN_LABEL, GRAINS, lateWords, periodLabel, reportPeriods, type Grain, type ReportDay, type ReportPeriod } from '@/domain/reports';
+import { blankDay, dayClock, dayKey, GRAIN_LABEL, GRAINS, lateWords, periodLabel, reportPeriods, type Grain, type ReportDay, type ReportPeriod, type Stamp } from '@/domain/reports';
+import { spanMinutes } from '@/domain/spans';
 import { liveMinutes, timerState } from '@/domain/timer';
 import type { ID, ISODate, Member } from '@/domain/types';
-import { eachDay, fmtDayMonth, fmtDuration, fmtLong, fmtRange, fmtWeekdayDate, isISODate, maxDate, minDate, plural } from '@/lib/dates';
+import { eachDay, fmtDayMonth, fmtDuration, fmtLong, fmtRange, fmtTime, fmtWeekdayDate, isISODate, maxDate, minDate, plural } from '@/lib/dates';
 import { downloadCSV, toCSV } from '@/lib/util';
 import { useQuery, type Query } from '@/shell/params';
 import { LeftTimerNotice } from '@/widgets/TaskTimer';
@@ -354,6 +355,9 @@ function Team({ people }: { people: Member[] }) {
             'Minutes on tasks': d.taskMinutes,
             'Minutes on other work': d.otherMinutes,
             'Total minutes': d.minutes,
+            'By the clock': dayClock(d, v.today, v.tz)
+              .stamps.map((s) => `${fmtTime(s.from)} – ${s.to ? fmtTime(s.to) : 'now'} ${stampWords(v, s).title}`)
+              .join('; '),
             'Handed in': d.report?.submittedAt ? whenWords(d.report.submittedAt, v.tz) : 'Not handed in',
             Late: d.lateDays ? lateWords(d.lateDays) : '',
             Remarks: d.report?.remarks ?? '',
@@ -483,6 +487,65 @@ function Team({ people }: { people: Member[] }) {
 
 // ---------------------------------------------------------------- one report, read
 
+/** What a stretch was spent on, in words: the task, or the other work. */
+function stampWords(v: View, s: Stamp): { title: string; sub: string; note: string; color: string | null } {
+  if (s.other) return { title: s.other.what, sub: 'Other work, on no task', note: s.other.note, color: null };
+  const w = taskWords(v, s.line!.taskId);
+  return { title: w.title, sub: w.sub, note: s.line!.note, color: w.task ? (v.board(w.task.boardId)?.color ?? '#ccc') : '#ccc' };
+}
+
+/**
+ * The day in the order it happened: each stretch with its times and what it went on. A remark
+ * is said once, at its entry's first stretch. Shown when anything on the day has a time of day;
+ * what has only a length is in the lists under it.
+ */
+function ByTheClock({ day }: { day: ReportDay }) {
+  const v = useView();
+  const clock = useMemo(() => dayClock(day, v.today, v.tz), [day, v.today, v.tz]);
+  if (!clock.stamps.length) return null;
+  const said = new Set<string>();
+  return (
+    <>
+      <section className="flex flex-col gap-1.5">
+        <div className="h-sec">By the clock</div>
+        <ol aria-label="The day by the clock" className="flex flex-col rounded-kcard border border-line">
+          {clock.stamps.map((s, i) => {
+            const w = stampWords(v, s);
+            const id = s.line?.id ?? s.other!.id;
+            const first = !said.has(id);
+            said.add(id);
+            return (
+              <li key={`${id}-${i}`} className="flex items-start gap-3 border-b border-line2 px-3 py-2.5 last:border-b-0">
+                <span className="num w-[152px] flex-none pt-px text-sm font-semibold">
+                  {fmtTime(s.from)} – {s.to ? fmtTime(s.to) : 'now'}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    {w.color ? <Dot color={w.color} size={7} /> : null}
+                    <span className="truncate font-medium">{w.title}</span>
+                  </div>
+                  <div className="text-xs text-ink3">{w.sub}</div>
+                  {first && w.note ? <div className="mt-1 text-sm text-ink2">{w.note}</div> : null}
+                </div>
+                {s.to ? (
+                  <span className="num flex-none text-sm text-ink2">{fmtDuration(spanMinutes({ from: s.from, to: s.to }))}</span>
+                ) : (
+                  <Pill tone="ok" dot>
+                    Timer running
+                  </Pill>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+        {clock.loose.length ? <p className="text-xs text-ink3">{clock.loose.length === 1 ? 'One more entry has' : `${clock.loose.length} more entries have`} a length and no time of day: the full list is below.</p> : null}
+      </section>
+      {/* The lists under it are the same day added up, entry by entry. */}
+      <div className="h-sec -mb-2">The day in all</div>
+    </>
+  );
+}
+
 function ReportDialog({ day, onClose }: { day: ReportDay | null; onClose: () => void }) {
   const v = useView();
   const q = useQuery();
@@ -515,6 +578,7 @@ function ReportDialog({ day, onClose }: { day: ReportDay | null; onClose: () => 
           </span>
         </div>
         {day.state !== 'submitted' ? <p className="text-sm text-ink2">{day.lines.length ? 'Not handed in. This is the time logged on tasks for the day so far.' : 'Nothing was handed in for this day, and no time was logged.'}</p> : null}
+        <ByTheClock day={day} />
         {day.lines.length ? (
           <ul aria-label="Tasks worked on" className="flex flex-col rounded-kcard border border-line">
             {day.lines.map((l) => {

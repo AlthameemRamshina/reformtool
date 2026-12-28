@@ -307,6 +307,26 @@ Rules the actions enforce, whatever a screen offers:
   (`timersOf`): the foot of a kanban card, a row of My work, the Time tab, a line of today's
   report, the top bar while one runs, and, for whoever is handed that person's time, a pill on
   the card saying it is being timed now.
+- **Time has a length, and may also say when.** `minutes` is the figure everything adds up
+  (a task's hours, a report's total, capacity, a client's hours) and stays the only one.
+  `TimeLog.spans` and `OtherWork.spans` (`Span { from, to }`, times of day in the workspace's
+  timezone; `domain/spans.ts`) say when in the day the work was done, and are never added up
+  in place of `minutes`: an hour and a quarter of work inside an hour and a half is a real
+  thing to report. They come from three places. Time logged "from – to" (`logTime` with `from`
+  and `to`, in the Log time dialog and a task's Time tab through `widgets/TimeEntry`) is as
+  long as its stretch unless a length is given, and cannot end later than now. The timer
+  writes a stretch each time it is paused or stopped (`settle`), merging ones that touch; a
+  timer left overnight ends at `DAY_END`, or, closed in the day's report, as long after its
+  start as the time it was given. And the report's writer has From and To on every line:
+  typing them sets the time spent to the stretch's length, which can still be corrected, and
+  a line the timer worked in several stretches lists them until its times are typed over as
+  one (`saveReport`: `spans` left out keeps the entry's, given replaces them, `[]` removes
+  them). Work done in two sittings is two lines on the same task: a task already on the day
+  stays in the writer's picker, last, to be added again (`taskChoices`). Read back, a day is laid out by the clock (`dayClock` in `domain/reports.ts`: each
+  stretch a stamp in the order it happened, a running timer open-ended, and what has a length
+  and no time of day counted apart as `loose`), above the same day added up entry by entry.
+  The database checks whose a time entry is and not its shape, so stretches needed no
+  migration.
 - **My dashboard is home for the people who do the work.** `/dashboard/me` (`features/dashboard/Mine.tsx`,
   counted by `myDash` in `mineCalc.ts`) is for anyone whose role opens tasks except the owner
   (`seesMyDashboard`): first what is in their own hands (their turn, or helping: `inMyHands`),
@@ -445,6 +465,9 @@ Shared across modules:
   `TimerButtons` with `useTaskTimer(task, entry?)`, `Ticking` (a running entry's clock),
   `WorkingNow` (someone else is timing this) and `LeftTimerNotice`. `timersFor(v)` is every
   timer the viewer needs to know of, worked out once per view.
+- `widgets/TimeEntry` — how long, or from when to when: `useTimeEntry()` holds the choice and
+  gives `value` (`{ minutes }` or `{ from, to }`, null while it is not sayable) for `logTime`;
+  `<TimeEntrySwitch t />` and `<TimeEntryFields t tried />` draw it.
 - `shell/views` — `<SaveViewButton />` saves the page's filters as a favourite view. A list
   that wants its views counted in the sidebar exports `counters` from its `filter.ts`
   (`{ '/leads': (v, params, now) => number }`, no React in that file) and
@@ -488,7 +511,8 @@ exact input types.
   `moveFollowUp` `deleteFollowUp` · `convertLead`
 - **tasks.ts** — `createTask` `updateTask` `moveTask` (hands the work on) `moveTasks`
   `assignTask` `setHelpers` `setTaskDue` `scheduleStep` `applyBalance` `cancelTasks`
-  `restoreTask` `addTaskComment` `deleteTaskComment` `logTime` `deleteTime` · approvals
+  `restoreTask` `addTaskComment` `deleteTaskComment` `logTime(taskId, { date, minutes? | from?, to?, note? })`
+  `deleteTime` · approvals
   `sendForApproval` `recordApproval` · public `approvalByToken` `openApprovalLink`
   `decideApprovalByToken`
 - **reports.ts** — `saveReport(date, { lines, other, remarks }, { submit })`: a day's work report, as a

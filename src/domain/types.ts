@@ -570,6 +570,19 @@ export interface TimeLog extends Row {
    * typed in, or whose timer was stopped. A timer belongs to the day its entry is for.
    */
   timer?: { state: 'running' | 'paused'; since: TS } | null;
+  /**
+   * When in its day the time was spent: stretches by the clock, in the workspace's timezone,
+   * earliest first. The timer adds one each time it is paused or stopped, and one is typed in
+   * when time is logged as "from – to". Absent on time given only as a length. They say when;
+   * `minutes` says how long, and is the figure everything adds up (`domain/spans.ts`).
+   */
+  spans?: Span[];
+}
+
+/** A stretch of a day by the clock, in the workspace's timezone: `from` is before `to`. */
+export interface Span {
+  from: HHMM;
+  to: HHMM;
 }
 
 /** Work that is on no task, written into a day's report: a meeting, a client call, a recce. */
@@ -578,6 +591,8 @@ export interface OtherWork {
   what: string;
   minutes: number;
   note: string;
+  /** When in the day it was, if the person said: see `TimeLog.spans`. */
+  spans?: Span[];
 }
 
 /**

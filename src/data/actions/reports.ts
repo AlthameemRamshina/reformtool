@@ -6,9 +6,10 @@
  */
 import { mayLogTime } from '@/domain/access';
 import { DAY_LIMIT_MIN } from '@/domain/reports';
+import { addSpan, cleanSpans, DAY_END, isHHMM, sameSpans, spanMinutes } from '@/domain/spans';
 import { liveMinutes, timerState } from '@/domain/timer';
-import type { ID, ISODate, OtherWork, WorkReport } from '@/domain/types';
-import { fmtDuration, isISODate } from '@/lib/dates';
+import type { ID, ISODate, OtherWork, Span, WorkReport } from '@/domain/types';
+import { fmtDuration, hhmm, isISODate, minutesOf, timeOfTs } from '@/lib/dates';
 import { newId } from '@/lib/util';
 import { act, type UserCtx } from '../ctx';
 
@@ -18,15 +19,27 @@ export interface ReportLineInput {
   taskId: ID;
   minutes: number;
   note?: string;
+  /** When in the day, by the clock. Left out, the entry keeps the stretches it has; given, these are its stretches (none takes them away). */
+  spans?: Span[];
 }
 
 export interface ReportInput {
   lines: ReportLineInput[];
-  other: Array<{ id?: ID; what: string; minutes: number; note?: string }>;
+  other: Array<{ id?: ID; what: string; minutes: number; note?: string; spans?: Span[] }>;
   remarks?: string;
 }
 
 const whole = (minutes: number) => Math.round(minutes);
+
+/** Stretches typed into a report, as they are kept. Each has to be a real one: a start, and an end after it. */
+function typedSpans(c: UserCtx, spans: Span[] | undefined, what: string): Span[] | undefined {
+  if (spans === undefined) return undefined;
+  for (const s of spans) {
+    if (!isHHMM(s.from) || !isHHMM(s.to)) c.invalid(`Enter both times for “${what}”: when you started and when you stopped.`);
+    if (!(spanMinutes(s) > 0)) c.invalid(`“${what}”: the time you stopped is after the time you started.`);
+  }
+  return cleanSpans(spans);
+}
 
 /**
  * Save a day's report, as a draft or handed in. The lines given are the whole of the day's
@@ -65,7 +78,8 @@ export const saveReport = (date: ISODate, input: ReportInput, opts: { submit?: b
       if (!what) c.invalid('Say what the other work was.');
       if (!(o.minutes > 0) || o.minutes > DAY_LIMIT_MIN) c.invalid(`Enter the time spent on “${what}”, up to 24 hours.`);
       total += whole(o.minutes);
-      return { id: o.id ?? newId('ow'), what, minutes: whole(o.minutes), note: (o.note ?? '').trim() };
+      const spans = typedSpans(c, o.spans, what) ?? [];
+      return { id: o.id ?? newId('ow'), what, minutes: whole(o.minutes), note: (o.note ?? '').trim(), ...(spans.length ? { spans } : {}) };
     });
     if (total > DAY_LIMIT_MIN) c.invalid(`A day has 24 hours, and this adds up to ${fmtDuration(total)}.`);
     const remarks = (input.remarks ?? '').trim();
@@ -94,17 +108,25 @@ export const saveReport = (date: ISODate, input: ReportInput, opts: { submit?: b
         continue;
       }
       const minutes = whole(line.minutes);
+      const typed = typedSpans(c, line.spans, c.find('tasks', line.taskId)?.title ?? 'a task');
       // A timer still marked on an entry whose day is over is closed here: the line's time is what the person says it was.
       const closes = was?.timer != null && timerState(was, c.today) !== 'paused';
-      if (was && was.taskId === line.taskId && was.minutes === minutes && was.note === note && !closes) continue;
+      // When it was: what was typed here, or what the entry has. A timer closed here ran from when it was started for as long as the line's time leaves it.
+      let spans = typed ?? cleanSpans(was?.spans);
+      if (!typed && closes && was?.timer?.state === 'running' && minutes > was.minutes) {
+        const from = timeOfTs(was.timer.since, c.tz);
+        const until = minutesOf(from) + (minutes - was.minutes);
+        spans = addSpan(spans, { from, to: until >= 24 * 60 ? DAY_END : hhmm(until) });
+      }
+      if (was && was.taskId === line.taskId && was.minutes === minutes && was.note === note && sameSpans(was.spans, spans) && !closes) continue;
       // Putting time on a task, new or moved from another, takes being on it today. An entry of one's own stays one's own to correct.
       if (!was || was.taskId !== line.taskId) {
         const task = c.get('tasks', line.taskId, 'task');
         c.check(mayLogTime(c.acc, task), `You can report time on tasks you are on, and “${task.title}” is not one of them now. Add it under other work, or ask to be made a helper on it.`);
       }
-      if (was) c.set('timeLogs', was.id, { taskId: line.taskId, minutes, note, ...(closes ? { timer: null } : {}) });
+      if (was) c.set('timeLogs', was.id, { taskId: line.taskId, minutes, note, ...(spans.length || was.spans ? { spans } : {}), ...(closes ? { timer: null } : {}) });
       else {
-        c.add('timeLogs', { taskId: line.taskId, userId: c.me, date, minutes, note, at: c.now });
+        c.add('timeLogs', { taskId: line.taskId, userId: c.me, date, minutes, note, at: c.now, ...(spans.length ? { spans } : {}) });
         c.add('taskEvents', { taskId: line.taskId, at: c.now, actorId: c.me, kind: 'time', text: `${c.name(c.me)} logged ${minutes} min` });
       }
       changed = true;

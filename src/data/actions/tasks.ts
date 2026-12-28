@@ -5,7 +5,8 @@
 import { canAssignTask, canEditTask, canRunApproval, canSeeClient, canSeeTask, mayLogTime, moveBlockedBy } from '@/domain/access';
 import { buildSteps, type StepPeople } from '@/domain/plans';
 import { assignStep, moveStage, nextStage, reworkStage, sortStages, stepAt } from '@/domain/tasks';
-import type { Approval, BrandTheme, Currency, FileLink, HHMM, ID, ISODate, MonthKey, Stage, Task, TaskEventKind, TS } from '@/domain/types';
+import { fmtSpan, spanMinutes, spanProblem } from '@/domain/spans';
+import type { Approval, BrandTheme, Currency, FileLink, HHMM, ID, ISODate, MonthKey, Span, Stage, Task, TaskEventKind, TS } from '@/domain/types';
 import { fmtDate, isISODate, isMonthKey, monthKey, timeOfTs, tsOf } from '@/lib/dates';
 import { isWebLink, newId, newToken } from '@/lib/util';
 import { now as clockNow } from '../clock';
@@ -401,15 +402,33 @@ export const deleteTaskComment = (commentId: ID) =>
     c.del('taskComments', commentId);
   });
 
-export const logTime = (id: ID, input: { date: ISODate; minutes: number; note?: string }) =>
+export interface LogTimeInput {
+  date: ISODate;
+  /** How long. Left out when the time is given as "from – to": it is then the length of that stretch. */
+  minutes?: number;
+  /** When, by the clock, in the workspace's timezone: both or neither. Kept on the entry, so the day's report says when. */
+  from?: HHMM;
+  to?: HHMM;
+  note?: string;
+}
+
+export const logTime = (id: ID, input: LogTimeInput) =>
   act((c: UserCtx) => {
     const task = c.get('tasks', id, 'task');
     c.check(mayLogTime(c.acc, task), 'You can log time on tasks you are on.');
     if (!isISODate(input.date)) c.invalid('Choose the day.');
     if (input.date > c.today) c.invalid('Time cannot be logged for a day that has not happened.');
-    if (!(input.minutes > 0) || input.minutes > 24 * 60) c.invalid('Enter the time spent, up to 24 hours.');
-    const row = c.add('timeLogs', { taskId: id, userId: c.me, date: input.date, minutes: Math.round(input.minutes), note: (input.note ?? '').trim(), at: c.now });
-    event(c, id, 'time', `${c.name(c.me)} logged ${Math.round(input.minutes)} min`);
+    let span: Span | null = null;
+    if (input.from || input.to) {
+      const problem = spanProblem(input.from ?? '', input.to ?? '');
+      if (problem) c.invalid(problem);
+      span = { from: input.from!, to: input.to! };
+      if (input.date === c.today && span.to > timeOfTs(c.now, c.tz)) c.invalid('That time has not come yet. Log it once the work is done, or use the timer.');
+    }
+    const minutes = Math.round(input.minutes ?? (span ? spanMinutes(span) : 0));
+    if (!(minutes > 0) || minutes > 24 * 60) c.invalid('Enter the time spent, up to 24 hours.');
+    const row = c.add('timeLogs', { taskId: id, userId: c.me, date: input.date, minutes, note: (input.note ?? '').trim(), at: c.now, ...(span ? { spans: [span] } : {}) });
+    event(c, id, 'time', `${c.name(c.me)} logged ${minutes} min${span ? ` · ${fmtSpan(span)}` : ''}`);
     dayChanged(c, input.date);
     return row;
   });

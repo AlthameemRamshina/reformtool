@@ -5,7 +5,8 @@
  * for the day, so a task's hours and a report are the same entries; what was on no task
  * (`other`) and the remarks are the report's own. Everything here is counted, never stored.
  */
-import { addDays, dateOfTs, diffDays, endOfWeek, fmtDate, fmtDayMonth, fmtMonth, fmtWeekdayDate, monthEnd, monthKey, monthStart, startOfWeek, type DateRange, type TS } from '@/lib/dates';
+import { addDays, dateOfTs, diffDays, endOfWeek, fmtDate, fmtDayMonth, fmtMonth, fmtWeekdayDate, monthEnd, monthKey, monthStart, startOfWeek, timeOfTs, type DateRange, type HHMM, type TS } from '@/lib/dates';
+import { cleanSpans, DAY_END } from './spans';
 import { liveMinutes, timerState } from './timer';
 import type { ID, ISODate, OtherWork, TimeLog, WorkReport } from './types';
 
@@ -107,6 +108,50 @@ export function blankDay(userId: ID, date: ISODate): ReportDay {
 export function reportDay(input: Omit<DaysInput, 'range' | 'userIds'>, userId: ID, date: ISODate): ReportDay {
   const report = input.reports.find((r) => r.userId === userId && r.date === date) ?? null;
   return dayOf(userId, date, report, input.logs.filter((l) => l.userId === userId && l.date === date), input.me, input.tz, input.now);
+}
+
+// ---------------------------------------------------------------- a day by the clock
+
+/** One stretch of a day: when, and the entry it belongs to (a time entry on a task, or other work). */
+export interface Stamp {
+  from: HHMM;
+  /** Null while a timer is still counting the stretch. */
+  to: HHMM | null;
+  line?: TimeLog;
+  other?: OtherWork;
+}
+
+export interface DayClock {
+  /** Every stretch of the day that has a time of day, earliest first. */
+  stamps: Stamp[];
+  /** What the day holds with only a length and no time of day. */
+  loose: Array<{ line?: TimeLog; other?: OtherWork }>;
+}
+
+/**
+ * A day read by the clock: what was done when. An entry with several stretches (a timer paused
+ * and picked up again) is there once for each. A timer that is running today is a stretch with
+ * no end yet; one left running on a day that is over counted to the end of that day.
+ * `today` is the reader's day: null reads only what is settled.
+ */
+export function dayClock(day: Pick<ReportDay, 'lines' | 'other'>, today: ISODate | null, tz: string): DayClock {
+  const stamps: Stamp[] = [];
+  const loose: DayClock['loose'] = [];
+  for (const line of day.lines) {
+    const spans = cleanSpans(line.spans);
+    for (const s of spans) stamps.push({ from: s.from, to: s.to, line });
+    const state = today ? timerState(line, today) : null;
+    const going = (state === 'running' || state === 'left') && line.timer ? timeOfTs(line.timer.since, tz) : null;
+    if (going) stamps.push({ from: going, to: state === 'left' ? DAY_END : null, line });
+    if (!spans.length && !going) loose.push({ line });
+  }
+  for (const other of day.other) {
+    const spans = cleanSpans(other.spans);
+    for (const s of spans) stamps.push({ from: s.from, to: s.to, other });
+    if (!spans.length) loose.push({ other });
+  }
+  stamps.sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : (a.to ?? '99') < (b.to ?? '99') ? -1 : 1));
+  return { stamps, loose };
 }
 
 // ---------------------------------------------------------------- by week and by month

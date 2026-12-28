@@ -87,17 +87,18 @@ export function readOpen(raw: string): { userId: ID; date: ISODate } | null {
 /**
  * The tasks offered when adding a line: what the person may log time on, theirs first. Open
  * work, and what was finished in the three weeks before the day being written. A task already
- * on the report is left out: its line is there to change.
+ * on the day comes last and says so: picking it again adds another stretch on it, for work
+ * done in two sittings.
  */
 export function taskChoices(v: View, date: ISODate, taken: ReadonlySet<ID>): ComboOption[] {
   const since = addDays(date, -21);
   const mine = (t: Task) => t.steps.some((s) => s.userId === v.me) || t.helperIds.includes(v.me);
-  const list = v.tasks.filter((t) => !t.cancelledAt && !taken.has(t.id) && mayLogTime(v.access, t) && (!t.completedAt || dateOfTs(t.completedAt, v.tz) >= since));
-  const rank = (t: Task) => (t.completedAt ? 3 : responsibleId(t, v.kindOf(t.stageId)) === v.me ? 0 : mine(t) ? 1 : 2);
+  const list = v.tasks.filter((t) => !t.cancelledAt && mayLogTime(v.access, t) && (taken.has(t.id) || !t.completedAt || dateOfTs(t.completedAt, v.tz) >= since));
+  const rank = (t: Task) => (taken.has(t.id) ? 4 : t.completedAt ? 3 : responsibleId(t, v.kindOf(t.stageId)) === v.me ? 0 : mine(t) ? 1 : 2);
   return sortBy(list, rank, (t) => t.dueOn, (t) => t.title).map((t) => taskOption(v, t, rank(t)));
 }
 
-const RANK_WORD = ['with you now', 'you are on it', '', 'finished'];
+const RANK_WORD = ['with you now', 'you are on it', '', 'finished', 'on this day already: adds another stretch'];
 
 export function taskOption(v: View, t: Task, rank = 2): ComboOption {
   const client = v.clientLabel(t.clientId)?.name ?? 'Internal';

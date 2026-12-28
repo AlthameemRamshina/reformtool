@@ -8,13 +8,15 @@ import { Copy, ExternalLink, Send, Trash2 } from 'lucide-react';
 import { isRemote, useAct, useNow, useView } from '@/data';
 import { addFileLink, addTaskComment, deleteTaskComment, deleteTime, logTime, recordApproval, removeFileLink, sendForApproval } from '@/data/actions';
 import { canEditClient, canEditTask, canSeeTime, mayLogTime } from '@/domain/access';
+import { fmtSpans } from '@/domain/spans';
 import { liveMinutes, timerState } from '@/domain/timer';
 import type { FileLink, ISODate, Task, TaskEvent } from '@/domain/types';
 import { fmtDate, fmtDayMonth, fmtDuration, fmtRelative, plural } from '@/lib/dates';
 import { sortBy } from '@/lib/util';
 import { fmtStamp, timeAgo } from '@/lib/when';
 import { TimerPanel } from '@/widgets/TaskTimer';
-import { Avatar, Banner, Button, confirm, DateInput, DurationInput, EmptyState, Field, IconButton, Input, Meter, Pill, SectionLabel, Select, Textarea, Timeline, toast, type TimelineItem } from '@/ui';
+import { TimeEntryFields, TimeEntrySwitch, useTimeEntry } from '@/widgets/TimeEntry';
+import { Avatar, Banner, Button, confirm, DateInput, EmptyState, Field, IconButton, Input, Meter, Pill, SectionLabel, Select, Textarea, Timeline, toast, type TimelineItem } from '@/ui';
 
 // ---------------------------------------------------------------- comments
 
@@ -91,7 +93,8 @@ export function TimeTab({ task }: { task: Task }) {
   // A timer that is running has counted time its entry does not hold yet: the figures here count it.
   const now = useNow(30_000);
   const [date, setDate] = useState<ISODate>(v.today);
-  const [minutes, setMinutes] = useState<number | null>(null);
+  const time = useTimeEntry();
+  const [tried, setTried] = useState(false);
   const [note, setNote] = useState('');
   const logs = useMemo(
     () =>
@@ -107,9 +110,12 @@ export function TimeTab({ task }: { task: Task }) {
   const everyone = canSeeTime(v.access, '', task);
   const mayLog = canLogTime(v, task);
   const add = async () => {
-    if (!minutes) return;
-    if (await run(() => logTime(task.id, { date, minutes, note }), `Logged ${fmtDuration(minutes)}`)) {
-      setMinutes(null);
+    setTried(true);
+    const given = time.value;
+    if (!given) return;
+    if (await run(() => logTime(task.id, { date, ...given, note }), `Logged ${fmtDuration(time.total)}`)) {
+      time.reset();
+      setTried(false);
       setNote('');
     }
   };
@@ -131,19 +137,20 @@ export function TimeTab({ task }: { task: Task }) {
       </div>
       <TimerPanel task={task} />
       {mayLog ? (
-        <div className="grid grid-cols-[150px_110px_1fr_auto] items-end gap-2">
-          <Field label="Day">
-            <DateInput value={date} onChange={(d) => setDate(d || v.today)} max={v.today} />
-          </Field>
-          <Field label="Time spent">
-            <DurationInput value={minutes} onChange={setMinutes} max={24 * 60} />
-          </Field>
-          <Field label="Note">
-            <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Optional" />
-          </Field>
-          <Button variant="dark" disabled={!minutes} loading={run.pending} onClick={add}>
-            Log time
-          </Button>
+        <div className="flex flex-col gap-2" role="group" aria-label="Log time by hand">
+          <TimeEntrySwitch t={time} className="self-start" />
+          <div className="flex flex-wrap items-start gap-2">
+            <Field label="Day" className="w-[150px]">
+              <DateInput value={date} onChange={(d) => setDate(d || v.today)} max={v.today} />
+            </Field>
+            <TimeEntryFields t={time} tried={tried} width={time.mode === 'clock' ? 'w-[128px]' : 'w-[110px]'} />
+            <Field label="Note" className="min-w-[160px] flex-1">
+              <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Optional" />
+            </Field>
+            <Button variant="dark" disabled={!tried && !time.value} loading={run.pending} onClick={add} className="mt-[26px]">
+              Log time
+            </Button>
+          </div>
         </div>
       ) : null}
       {logs.length === 0 ? (
@@ -160,6 +167,7 @@ export function TimeTab({ task }: { task: Task }) {
                   <span className="block truncate font-medium">{p?.name ?? 'Someone'}</span>
                   <span className="block truncate text-xs text-ink3">
                     {fmtRelative(l.date, v.today)}
+                    {l.spans?.length ? ` · ${fmtSpans(l.spans)}` : ''}
                     {l.note ? ` · ${l.note}` : ''}
                   </span>
                 </span>

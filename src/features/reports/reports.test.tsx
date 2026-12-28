@@ -3,9 +3,9 @@
  * Work reports on screen: a person writes and hands in their day, reads their own by day,
  * week and month, and whoever reads other people's sees them sorted and filtered.
  */
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { saveReport } from '@/data/actions';
+import { logTime, saveReport } from '@/data/actions';
 import { reportDays, reportPeriods } from '@/domain/reports';
 import type { ID, ISODate } from '@/domain/types';
 import { addDays, fmtLong, presetRange } from '@/lib/dates';
@@ -57,11 +57,13 @@ describe('writing a day’s report', () => {
     expect(total()).toBe('1h 30m');
     expect(counts()).toBe('1 task');
 
-    // A task already on the report is not offered again.
+    // A task already on the report goes to the end of the list, there to be picked again for a second sitting.
     await user.click(within(box).getByRole('combobox', { name: 'Add a task you worked on' }));
     const next = await screen.findAllByRole('option');
-    expect(next).toHaveLength(offered.length - 1);
+    expect(next).toHaveLength(offered.length);
     expect(next[0]).toHaveTextContent(second!.label);
+    expect(next[next.length - 1]).toHaveTextContent(`${first!.label}`);
+    expect(next[next.length - 1]).toHaveTextContent('on this day already: adds another stretch');
     await user.click(next[0]!);
     await user.type(within(box).getAllByPlaceholderText('1h 30m')[1]!, '45');
     await user.tab();
@@ -127,6 +129,102 @@ describe('writing a day’s report', () => {
     await user.click(screen.getByRole('button', { name: 'Today' }));
     const today = await editor(TODAY);
     expect(within(today).getByRole('button', { name: 'The day after' })).toBeDisabled();
+  });
+
+  it('a line says when as well as how long: From and To fill the time spent in, and are saved with it', async () => {
+    signInAs('u_anjali');
+    const day = freeDay('u_anjali');
+    const [first] = taskChoices(currentView(), day, new Set());
+    const { user } = await openApp(`/projects/reports?day=${day}`);
+    const box = await editor(day);
+    await user.click(within(box).getByRole('combobox', { name: 'Add a task you worked on' }));
+    await user.click((await screen.findAllByRole('option'))[0]!);
+    const time = within(box).getByLabelText(`Time spent on ${first!.label}`);
+    fireEvent.change(within(box).getByLabelText(`${first!.label}: from`), { target: { value: '10:00' } });
+    // Half a stretch is pointed out, and nothing is saved.
+    await user.click(within(box).getByRole('button', { name: 'Save draft' }));
+    expect(await within(box).findByRole('alert')).toHaveTextContent('give both times');
+    expect(tables().timeLogs.some((l) => l.userId === 'u_anjali' && l.date === day)).toBe(false);
+    fireEvent.change(within(box).getByLabelText(`${first!.label}: to`), { target: { value: '11:30' } });
+    await waitFor(() => expect(time).toHaveValue('1h 30m'));
+    expect(total()).toBe('1h 30m');
+    // The time spent is still hers to correct: an hour and a quarter of work in that hour and a half.
+    await user.clear(time);
+    await user.type(time, '1h 15m');
+    await user.tab();
+    await user.type(within(box).getByLabelText(`Remark on ${first!.label}`), 'Cover options');
+
+    await user.click(within(box).getByRole('button', { name: 'Add other work' }));
+    await user.type(within(box).getByRole('textbox', { name: 'Other work 1' }), 'Client call');
+    fireEvent.change(within(box).getByLabelText('Client call: from'), { target: { value: '12:00' } });
+    fireEvent.change(within(box).getByLabelText('Client call: to'), { target: { value: '12:30' } });
+    await waitFor(() => expect(within(box).getByRole('textbox', { name: 'Time spent on Client call' })).toHaveValue('30m'));
+    await user.click(within(box).getByRole('button', { name: 'Submit report' }));
+    await waitFor(() => expect(screen.getByTestId('report-state')).toHaveTextContent(/Handed in/));
+
+    const [line] = tables().timeLogs.filter((l) => l.userId === 'u_anjali' && l.date === day);
+    expect(line).toMatchObject({ taskId: first!.value, minutes: 75, note: 'Cover options', spans: [{ from: '10:00', to: '11:30' }] });
+    const report = tables().workReports.find((r) => r.userId === 'u_anjali' && r.date === day)!;
+    expect(report.other.map((o) => [o.what, o.minutes, o.spans])).toEqual([['Client call', 30, [{ from: '12:00', to: '12:30' }]]]);
+    // Saved, the times are on the line when the day is opened again.
+    expect(within(await editor(day)).getByLabelText(`${first!.label}: from`)).toHaveValue('10:00');
+    expect(within(await editor(day)).getByLabelText(`${first!.label}: to`)).toHaveValue('11:30');
+  });
+
+  it('work done in two sittings is two lines on the same task, each with its own times', async () => {
+    signInAs('u_anjali');
+    const day = freeDay('u_anjali');
+    const [first] = taskChoices(currentView(), day, new Set());
+    const { user } = await openApp(`/projects/reports?day=${day}`);
+    const box = await editor(day);
+    const pick = async (name: string) => {
+      await user.click(within(box).getByRole('combobox', { name: 'Add a task you worked on' }));
+      await user.click((await screen.findAllByRole('option')).find((o) => o.textContent?.includes(name))!);
+    };
+    await pick(first!.label);
+    await pick(first!.label);
+    const from = within(box).getAllByLabelText(`${first!.label}: from`);
+    const to = within(box).getAllByLabelText(`${first!.label}: to`);
+    expect(from).toHaveLength(2);
+    // The cursor is in the new line's time spent: she moves it to the times.
+    await user.click(from[0]!);
+    fireEvent.change(from[0]!, { target: { value: '09:40' } });
+    fireEvent.change(to[0]!, { target: { value: '11:10' } });
+    fireEvent.change(from[1]!, { target: { value: '14:00' } });
+    fireEvent.change(to[1]!, { target: { value: '15:00' } });
+    await waitFor(() => expect(total()).toBe('2h 30m'));
+    // Two lines, one task.
+    expect(counts()).toBe('1 task');
+    await user.click(within(box).getByRole('button', { name: 'Save draft' }));
+    await waitFor(() => expect(tables().timeLogs.filter((l) => l.userId === 'u_anjali' && l.date === day)).toHaveLength(2));
+    expect(tables().timeLogs.filter((l) => l.userId === 'u_anjali' && l.date === day).map((l) => [l.taskId, l.minutes, l.spans]).sort((a, b) => Number(a[1]) - Number(b[1]))).toEqual([
+      [first!.value, 60, [{ from: '14:00', to: '15:00' }]],
+      [first!.value, 90, [{ from: '09:40', to: '11:10' }]],
+    ]);
+  });
+
+  it('a line the timer worked on in several stretches lists them, and typing the times over makes it one', async () => {
+    signInAs('u_anjali');
+    const day = freeDay('u_anjali');
+    const [first] = taskChoices(currentView(), day, new Set());
+    await saveReport(day, { lines: [{ taskId: first!.value, minutes: 70, spans: [{ from: '09:40', to: '10:20' }, { from: '14:00', to: '14:30' }] }], other: [] });
+    const { user } = await openApp(`/projects/reports?day=${day}`);
+    const box = await editor(day);
+    expect(within(box).getByTestId('line-stretches')).toHaveTextContent('9:40 AM – 10:20 AM, 2:00 PM – 2:30 PM');
+    expect(within(box).queryByLabelText(`${first!.label}: from`)).not.toBeInTheDocument();
+    // Left alone, a change to the remark keeps both stretches.
+    await user.type(within(box).getByLabelText(`Remark on ${first!.label}`), 'Two sittings');
+    await user.click(within(box).getByRole('button', { name: 'Save draft' }));
+    await waitFor(() => expect(tables().timeLogs.find((l) => l.userId === 'u_anjali' && l.date === day)?.note).toBe('Two sittings'));
+    expect(tables().timeLogs.find((l) => l.userId === 'u_anjali' && l.date === day)!.spans).toHaveLength(2);
+    // Typed over, the line is one stretch: it starts from the first start and the last end.
+    await user.click(within(box).getByRole('button', { name: `Type the times of ${first!.label} yourself` }));
+    expect(within(box).getByLabelText(`${first!.label}: from`)).toHaveValue('09:40');
+    expect(within(box).getByLabelText(`${first!.label}: to`)).toHaveValue('14:30');
+    fireEvent.change(within(box).getByLabelText(`${first!.label}: to`), { target: { value: '10:50' } });
+    await waitFor(() => expect(within(box).getByLabelText(`Time spent on ${first!.label}`)).toHaveValue('1h 10m'));
+    await user.click(within(box).getByRole('button', { name: 'Save draft' }));
+    await waitFor(() => expect(tables().timeLogs.find((l) => l.userId === 'u_anjali' && l.date === day)?.spans).toEqual([{ from: '09:40', to: '10:50' }]));
   });
 
   it('someone whose work is on no board reports it as other work', async () => {
@@ -209,6 +307,42 @@ describe('reading the team’s reports', () => {
     expect(within(within(dialog).getByRole('list', { name: 'Tasks worked on' })).getAllByRole('listitem')).toHaveLength(longest.lines.length);
     await user.click(within(dialog).getByRole('button', { name: 'Done' }));
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
+
+  it('a report opens by the clock: each stretch with its times and what it went on, in the order it happened', async () => {
+    signInAs('u_anjali');
+    const day = freeDay('u_anjali');
+    const [first, second] = taskChoices(currentView(), day, new Set());
+    await saveReport(
+      day,
+      {
+        lines: [
+          { taskId: first!.value, minutes: 70, note: 'Cover options', spans: [{ from: '14:00', to: '14:30' }, { from: '09:40', to: '10:20' }] },
+          { taskId: second!.value, minutes: 45 },
+        ],
+        other: [{ what: 'Client call', minutes: 30, note: 'Brief for January', spans: [{ from: '12:00', to: '12:30' }] }],
+        remarks: 'Fonts are in.',
+      },
+      { submit: true },
+    );
+    // Time logged from a task as "from – to" is on the day's report too.
+    await logTime(second!.value, { date: day, from: '16:00', to: '16:45', note: 'Resizes' });
+
+    signInAs(FOUNDER);
+    await openApp(`/projects/reports?range=last_3_months&open=u_anjali~${day}`);
+    const dialog = await screen.findByRole('dialog', { name: new RegExp(`Anjali Nair · ${fmtLong(day)}`) }, PATIENT);
+    const rows = within(within(dialog).getByRole('list', { name: 'The day by the clock' })).getAllByRole('listitem');
+    expect(rows.map((li) => li.textContent)).toEqual([
+      expect.stringMatching(new RegExp(`^9:40 AM – 10:20 AM${first!.label}.*Cover options40m$`)),
+      expect.stringMatching(/^12:00 PM – 12:30 PMClient callOther work, on no taskBrief for January30m$/),
+      // The remark of an entry is said once, at its first stretch.
+      expect.stringMatching(new RegExp(`^2:00 PM – 2:30 PM${first!.label}(?!.*Cover options).*30m$`)),
+      expect.stringMatching(new RegExp(`^4:00 PM – 4:45 PM${second!.label}.*Resizes45m$`)),
+    ]);
+    // What has a length and no time of day is not lost: it is said, and listed with the rest.
+    expect(within(dialog).getByText(/One more entry has a length and no time of day/)).toBeInTheDocument();
+    expect(within(within(dialog).getByRole('list', { name: 'Tasks worked on' })).getAllByRole('listitem')).toHaveLength(3);
+    expect(within(dialog).getByTestId('read-total')).toHaveTextContent('3h 10m');
   });
 
   it('narrows to a role and a person, shows who has not handed in, and reads by week', async () => {

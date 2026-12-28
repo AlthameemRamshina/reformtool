@@ -12,9 +12,10 @@
  */
 import { canSeeTask, mayRunTimer } from '@/domain/access';
 import { responsibleId } from '@/domain/tasks';
+import { addSpan, DAY_END } from '@/domain/spans';
 import { liveMinutes, timerState } from '@/domain/timer';
-import type { ID, ISODate, StageKind, Task, TimeLog } from '@/domain/types';
-import { fmtDuration } from '@/lib/dates';
+import type { ID, ISODate, Span, StageKind, Task, TimeLog } from '@/domain/types';
+import { endOfDayTs, fmtDuration, timeOfTs } from '@/lib/dates';
 import { act, type Ctx, type UserCtx } from '../ctx';
 
 /** A person's report for a day, if it was handed in, says that the day's time has changed since. */
@@ -29,18 +30,35 @@ export function dayChanged(c: UserCtx, date: ISODate): void {
 }
 
 /**
+ * The stretch a running timer has counted, by the clock: from when it was started to now, and
+ * never past the end of its entry's day. Null when nothing is running or under a minute went by.
+ */
+export function runningStretch(l: Pick<TimeLog, 'date' | 'timer'>, now: string, tz: string): Span | null {
+  if (l.timer?.state !== 'running') return null;
+  const dayEnd = Date.parse(endOfDayTs(l.date, tz));
+  const start = Date.parse(l.timer.since);
+  const end = Math.min(Date.parse(now), dayEnd);
+  if (!(end > start)) return null;
+  const span = { from: timeOfTs(start, tz), to: end >= dayEnd ? DAY_END : timeOfTs(end, tz) };
+  return span.from < span.to ? span : null;
+}
+
+/**
  * Put the stretch a timer has counted into its entry. Paused, it waits to be picked up again,
  * which only today's can be: a timer whose day is over is closed. Stopped, the timer is gone
  * and the entry is like any other; one that counted nothing and says nothing is not kept.
  */
 function settle(c: Ctx, l: TimeLog, to: 'paused' | 'stopped'): TimeLog | null {
   const minutes = liveMinutes(l, c.now, c.tz);
-  if (to === 'paused' && l.date === c.today) return c.set('timeLogs', l.id, { minutes, timer: { state: 'paused', since: c.now } });
+  // The stretch that was counting is kept by the clock too: the day's report says when the work was done.
+  const ran = runningStretch(l, c.now, c.tz);
+  const when = ran ? { spans: addSpan(l.spans, ran) } : {};
+  if (to === 'paused' && l.date === c.today) return c.set('timeLogs', l.id, { minutes, timer: { state: 'paused', since: c.now }, ...when });
   if (minutes === 0 && !l.note) {
     c.del('timeLogs', l.id);
     return null;
   }
-  return c.set('timeLogs', l.id, { minutes, timer: null });
+  return c.set('timeLogs', l.id, { minutes, timer: null, ...when });
 }
 
 function stopped(c: Ctx, userId: ID, l: TimeLog, row: TimeLog | null): void {

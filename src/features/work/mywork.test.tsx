@@ -4,7 +4,7 @@
  * work on and telling the next person, logging time, a day that is over capacity, a day on
  * leave, and what each seat is shown.
  */
-import { configure, screen, waitFor, within } from '@testing-library/react';
+import { configure, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { capacityFor, loadMap } from '@/data/select';
 import { canEditTask } from '@/domain/access';
@@ -301,6 +301,33 @@ describe('logging time', () => {
     expect(added.map((l) => [l.taskId, l.userId, l.minutes, l.date, l.note])).toEqual([[id, 'u_anjali', 90, TODAY, 'Second layout']]);
     await waitFor(() => expect(strip()).toHaveTextContent(`Logged today${fmtDuration(before + 90)}`));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Log time' })).not.toBeInTheDocument());
+  });
+
+  it('logs time by the clock: from and to, as long as the stretch between them', async () => {
+    const { user } = await openApp(PAGE, 'u_anjali');
+    const sec = await section('Carried over from earlier months');
+    const id = idsIn(sec)[0];
+    const known = new Set(tables().timeLogs.map((l) => l.id));
+    await user.click(within(rowIn(sec, id)).getByRole('button', { name: `Log time on ${task(id).title}` }));
+    const dialog = await screen.findByRole('dialog', { name: 'Log time' });
+    // It opens on a length, as it always did; the other way is one click.
+    expect(within(dialog).getByRole('radio', { name: 'Time spent' })).toBeChecked();
+    await user.click(within(dialog).getByRole('radio', { name: 'From – to' }));
+    expect(within(dialog).queryByLabelText(/Time spent/)).not.toBeInTheDocument();
+    // Both times are asked for, and the end has to come after the start.
+    await user.click(within(dialog).getByRole('button', { name: 'Log time' }));
+    expect(await within(dialog).findByText('Enter when you started and when you stopped.')).toBeInTheDocument();
+    fireEvent.change(within(dialog).getByLabelText(/From/), { target: { value: '10:30' } });
+    fireEvent.change(within(dialog).getByLabelText(/^To/), { target: { value: '09:40' } });
+    expect(await within(dialog).findByText('The time you stopped is after the time you started.')).toBeInTheDocument();
+    fireEvent.change(within(dialog).getByLabelText(/From/), { target: { value: '09:40' } });
+    fireEvent.change(within(dialog).getByLabelText(/^To/), { target: { value: '11:10' } });
+    expect(await within(dialog).findByText('1h 30m in all')).toBeInTheDocument();
+    await user.type(within(dialog).getByLabelText(/Note/), 'First layout');
+    await user.click(within(dialog).getByRole('button', { name: 'Log time' }));
+    expect(await screen.findByText(`Logged 1h 30m on ${task(id).title}`)).toBeInTheDocument();
+    const added = tables().timeLogs.filter((l) => !known.has(l.id));
+    expect(added.map((l) => [l.taskId, l.minutes, l.date, l.note, l.spans])).toEqual([[id, 90, TODAY, 'First layout', [{ from: '09:40', to: '11:10' }]]]);
   });
 
   it('asks which task when opened from the page’s own button', async () => {

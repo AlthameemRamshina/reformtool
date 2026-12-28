@@ -11,7 +11,8 @@ import { addDays, dateOfTs, fmtDayMonth, fmtDuration, fmtTime, fmtWeekdayDay, mo
 import { cn, sortBy } from '@/lib/util';
 import { useOpenTask } from '@/shell/drawers';
 import { RowTimer } from '@/widgets/TaskTimer';
-import { Avatar, BoardChip, Button, Combobox, DateInput, Dialog, DueChip, DurationInput, Field, Icon, IconButton, Input, ListRow, Meter, Pill, promptText, type ComboOption, type PillTone } from '@/ui';
+import { TimeEntryFields, TimeEntrySwitch, useTimeEntry } from '@/widgets/TimeEntry';
+import { Avatar, BoardChip, Button, Combobox, DateInput, Dialog, DueChip, Field, Icon, IconButton, Input, ListRow, Meter, Pill, promptText, type ComboOption, type PillTone } from '@/ui';
 import { loadWords, nextActions, turnStep, type DayCell, type NextAction, type ShootRow, type TaskRow } from './lib';
 
 // ---------------------------------------------------------------- load
@@ -210,7 +211,7 @@ function LogTimeForm({ initial, onClose }: { initial: ID | null; onClose: () => 
   const run = useAct();
   const tasks = useLoggable();
   const [taskId, setTaskId] = useState<ID | null>(initial);
-  const [minutes, setMinutes] = useState<number | null>(null);
+  const time = useTimeEntry();
   const [date, setDate] = useState<ISODate | ''>(v.today);
   const [note, setNote] = useState('');
   const [tried, setTried] = useState(false);
@@ -224,15 +225,15 @@ function LogTimeForm({ initial, onClose }: { initial: ID | null; onClose: () => 
 
   const errors = {
     task: taskId ? '' : 'Choose the task.',
-    minutes: minutes && minutes > 0 ? '' : 'Enter the time spent, like 1h 30m.',
     date: date ? '' : 'Choose the day.',
   };
 
   const save = async () => {
     setTried(true);
-    if (errors.task || errors.minutes || errors.date || !taskId || !minutes || !date) return;
+    const given = time.value;
+    if (errors.task || errors.date || !taskId || !given || !date) return;
     const title = v.tasks.find((t) => t.id === taskId)?.title ?? 'the task';
-    const row = await run(() => logTime(taskId, { date, minutes, note }), `Logged ${fmtDuration(minutes)} on ${title}`);
+    const row = await run(() => logTime(taskId, { date, ...given, note }), `Logged ${fmtDuration(time.total)} on ${title}`);
     if (row) onClose();
   };
 
@@ -248,10 +249,9 @@ function LogTimeForm({ initial, onClose }: { initial: ID | null; onClose: () => 
       <Field label="Task" required error={tried ? errors.task : undefined}>
         <Combobox value={taskId} onChange={setTaskId} options={options} placeholder="Choose a task" searchable emptyText="You are not on any open task." />
       </Field>
+      <TimeEntrySwitch t={time} className="self-start" />
       <div className="grid grid-cols-2 gap-3">
-        <Field label="Time spent" required error={tried ? errors.minutes : undefined}>
-          <DurationInput value={minutes} onChange={setMinutes} max={24 * 60} autoFocus={initial != null} />
-        </Field>
+        <TimeEntryFields t={time} tried={tried} autoFocus={initial != null} required />
         <Field label="Day" required error={tried ? errors.date : undefined}>
           <DateInput value={date} onChange={setDate} max={v.today} />
         </Field>
