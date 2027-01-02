@@ -6,8 +6,12 @@
 import { configure, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { homeFor } from '@/shell/nav';
-import { closeApp, currentView, freshData, installDom, openApp, SEED, signInAs, tables } from '@/test/app';
-import { myDash } from './mineCalc';
+import { closeApp, currentView, freshData, installDom, NOW, openApp, SEED, signInAs, tables } from '@/test/app';
+import type { View } from '@/data';
+import type { TaskInfo } from '@/data/select';
+import { moveStage, responsibleId } from '@/domain/tasks';
+import type { Task } from '@/domain/types';
+import { myDash, withWhom } from './mineCalc';
 
 configure({ asyncUtilTimeout: 8000 });
 vi.setConfig({ testTimeout: 60_000 });
@@ -64,7 +68,7 @@ describe('my dashboard', () => {
     const someone = d.team.find((i) => i.responsible)!.responsible!;
     const { url } = await openApp(`/dashboard/me?who=${someone.id}`, 'u_meera');
     const team = await screen.findByLabelText('My team’s work', {}, LONG);
-    const theirs = d.team.filter((i) => i.responsible?.id === someone.id);
+    const theirs = d.team.filter((i) => withWhom(i) === someone.id);
     expect(idsIn(team)).toEqual(theirs.slice(0, 8).map((i) => i.task.id));
     expect(url()).toBe(`/dashboard/me?who=${someone.id}`);
   });
@@ -83,6 +87,24 @@ describe('my dashboard', () => {
       const whole = d.clients.team.find((x) => x.clientId === c.clientId);
       if (whole) expect(c.planned).toBeLessThanOrEqual(whole.planned);
     }
+  });
+
+  it('keeps work she moved on to a stage nobody is on, and lets it go once somebody is', () => {
+    const v = viewOf('u_anjali');
+    const review = (t: Task) => v.stagesOf(t.boardId).find((s) => s.kind === 'review');
+    const mine = v.tasks.find((t) => !t.completedAt && !t.cancelledAt && !t.helperIds.includes(v.me) && v.kindOf(t.stageId) === 'active' && responsibleId(t, 'active') === v.me && review(t))!;
+    const to = review(mine)!;
+    const moved = (reviewer: string | null): View => {
+      const t = moveStage({ ...mine, steps: mine.steps.map((s) => (s.stageId === to.id ? { ...s, userId: reviewer } : s)) }, to, v.stagesOf(mine.boardId), NOW).task;
+      return { ...v, tasks: v.tasks.map((x) => (x.id === t.id ? t : x)) };
+    };
+    const has = (list: TaskInfo[]) => list.some((i) => i.task.id === mine.id);
+    const waiting = myDash(moved(null));
+    expect([has(waiting.pending), has(waiting.team)]).toEqual([true, false]);
+    // Whoever leads her reads it under her name, not under nobody's.
+    expect(withWhom(waiting.pending.find((i) => i.task.id === mine.id)!)).toBe('u_anjali');
+    const taken = myDash(moved('u_meera'));
+    expect([has(taken.pending), has(taken.team)]).toEqual([false, true]);
   });
 
   it('is for the people who do the work: the owner has none, and lands on the dashboards about everyone’s', async () => {

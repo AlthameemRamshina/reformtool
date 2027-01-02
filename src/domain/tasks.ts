@@ -31,6 +31,17 @@ export function isUnassigned(t: Task, kind: StageKind | undefined): boolean {
   return responsibleId(t, kind) == null;
 }
 
+/**
+ * Who an open task is still with when it has reached a stage nobody is on: whoever did the last
+ * finished step before it. Moving work on hands it over only when there is somebody to take it;
+ * until someone is put on the stage, the person who moved it there is the one who can see to that.
+ */
+export function leftWith(t: Task, kind: StageKind | undefined): ID | null {
+  if (!isUnassigned(t, kind)) return null;
+  const at = t.steps.findIndex((s) => s.stageId === t.stageId);
+  return t.steps.slice(0, Math.max(0, at)).findLast((s) => s.doneAt && s.userId)?.userId ?? null;
+}
+
 export function peopleOn(t: Task): ID[] {
   const ids = new Set<ID>();
   for (const s of t.steps) if (s.userId) ids.add(s.userId);

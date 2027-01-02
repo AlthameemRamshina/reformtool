@@ -7,7 +7,7 @@
 import type { View } from '@/data';
 import { agencyMonth, taskInfo, type TaskInfo } from '@/data/select';
 import { isOpen, monthElapsed } from '@/domain/months';
-import { peopleOn, responsibleId } from '@/domain/tasks';
+import { leftWith, peopleOn, responsibleId } from '@/domain/tasks';
 import type { ID, MonthKey, Task } from '@/domain/types';
 import { diffDays } from '@/lib/dates';
 import { sortBy } from '@/lib/util';
@@ -27,7 +27,7 @@ export interface MyDash {
   month: MonthKey;
   /** Share of the month gone, 0 to 1: where an even pace would be. */
   elapsed: number;
-  /** Open work that is this person's turn, or that they help on. Late first, then by due date. */
+  /** Open work that is this person's turn, that they help on, or that waits in a stage nobody is on after they did their part. Late first, then by due date. */
   pending: TaskInfo[];
   /** Every other open task they may open. */
   team: TaskInfo[];
@@ -40,9 +40,15 @@ export interface MyDash {
 
 const byUrgency = (v: View) => [{ by: (i: TaskInfo) => diffDays(v.today, i.task.dueOn), desc: true as const }, (i: TaskInfo) => i.task.title] as const;
 
-/** Is this open task in the person's hands: their turn now, or one they help on. */
+/** Is this open task in the person's hands: their turn now, one they help on, or one they moved on to a stage nobody is on yet. */
 export function inMyHands(v: View, t: Task): boolean {
-  return responsibleId(t, v.kindOf(t.stageId)) === v.me || t.helperIds.includes(v.me);
+  const kind = v.kindOf(t.stageId);
+  return responsibleId(t, kind) === v.me || t.helperIds.includes(v.me) || leftWith(t, kind) === v.me;
+}
+
+/** Who an open task is with: whoever's turn it is, or whoever moved it on to a stage nobody is on yet. Null when nobody has worked on it. */
+export function withWhom(i: TaskInfo): ID | null {
+  return i.responsible?.id ?? leftWith(i.task, i.kind);
 }
 
 export function myDash(v: View, month: MonthKey = v.month): MyDash {

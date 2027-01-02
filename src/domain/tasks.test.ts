@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assignStep, dueState, isLate, isUnassigned, moveStage, nextStage, peopleOn, responsibleId, reworkStage, ROLE_LABEL, sortStages, stepAt, stepDay, tomorrowOf, waitingDays } from './tasks';
+import { assignStep, dueState, isLate, isUnassigned, leftWith, moveStage, nextStage, peopleOn, responsibleId, reworkStage, ROLE_LABEL, sortStages, stepAt, stepDay, tomorrowOf, waitingDays } from './tasks';
 import { at, designStages, mkStage, mkTask, steps3, TZ } from './testkit';
 import type { Stage, Task } from './types';
 
@@ -10,6 +10,26 @@ const LATER = at('2026-11-19', '16:30');
 
 const fresh = (p: Partial<Task> = {}): Task => mkTask({ id: 'task', dueOn: '2026-11-20', steps: steps3('u_des', 'u_lead', 'u_am'), ...p });
 const done = (t: Task) => t.steps.map((s) => (s.doneAt ? 'done' : 'todo'));
+
+describe('who a task is left with in a stage nobody is on', () => {
+  const noReviewer = () => fresh({ steps: steps3('u_des', null, null) });
+
+  it('stays with whoever did the last step until someone is put on the stage', () => {
+    const inReview = moveStage(noReviewer(), stage('s_review'), stages, NOW).task;
+    expect(responsibleId(inReview, 'review')).toBeNull();
+    expect(leftWith(inReview, 'review')).toBe('u_des');
+    const withClient = moveStage(inReview, stage('s_client'), stages, LATER).task;
+    expect(leftWith(withClient, 'client')).toBe('u_des');
+    expect(leftWith(assignStep(inReview, 's_review', 'u_lead', false, false), 'review')).toBeNull();
+  });
+
+  it('is nobody when the next person is there, when nobody did anything, and once the work is over', () => {
+    expect(leftWith(moveStage(fresh(), stage('s_review'), stages, NOW).task, 'review')).toBeNull();
+    expect(leftWith(fresh({ steps: steps3(null, null, null) }), 'todo')).toBeNull();
+    expect(leftWith(moveStage(fresh({ steps: steps3(null, null, null) }), stage('s_review'), stages, NOW).task, 'review')).toBeNull();
+    expect(leftWith(moveStage(noReviewer(), stage('s_done'), stages, NOW).task, 'done')).toBeNull();
+  });
+});
 
 describe('whose turn it is', () => {
   it('is the owner of the first unfinished step while the task waits in to-do', () => {

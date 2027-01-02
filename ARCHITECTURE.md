@@ -329,7 +329,8 @@ Rules the actions enforce, whatever a screen offers:
   migration.
 - **My dashboard is home for the people who do the work.** `/dashboard/me` (`features/dashboard/Mine.tsx`,
   counted by `myDash` in `mineCalc.ts`) is for anyone whose role opens tasks except the owner
-  (`seesMyDashboard`): first what is in their own hands (their turn, or helping: `inMyHands`),
+  (`seesMyDashboard`): first what is in their own hands (their turn, helping, or moved on by them to a
+  stage nobody is on yet, which `leftWith` in `domain/tasks.ts` answers: `inMyHands`),
   then every other open task they may open ("my team's work", which their boards and role
   already decide), then two cards switched together by one control (`?of=team`): what is
   overdue, and the month's deliverables by client, read as their own (the deliverables they

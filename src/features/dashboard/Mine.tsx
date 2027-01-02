@@ -17,15 +17,19 @@ import { useQuery } from '@/shell/params';
 import { RowTimer } from '@/widgets/TaskTimer';
 import { Avatar, BoardChip, Card, CardHeader, Combobox, DueChip, EmptyState, Pill, Progress, Segmented, type ComboOption } from '@/ui';
 import { ClientName, DashPage, More } from './parts';
-import { myDash, type ClientLine, type Of } from './mineCalc';
+import { myDash, withWhom, type ClientLine, type Of } from './mineCalc';
 
 const SHOWN = 8;
 const OF_WORDS: Record<Of, string> = { mine: 'Mine', team: 'My team' };
 
 /** One task as a row: what it is, where it stands, whose it is, and when it is due. */
 function TaskRow({ info, who, timer }: { info: TaskInfo; who?: boolean; timer?: boolean }) {
+  const v = useView();
   const openTask = useOpenTask();
   const t = info.task;
+  const holder = withWhom(info);
+  // Left with the one who moved it on: the row says so, because the stage still needs somebody.
+  const waits = info.unassigned && holder ? ' · nobody on this stage yet' : '';
   return (
     <li data-task={t.id} className="flex items-center gap-3 border-t border-line2 px-[18px] py-2.5 hover:bg-bg">
       <button type="button" onClick={() => openTask(t.id)} className="flex min-w-0 flex-1 items-center gap-3 text-left">
@@ -36,7 +40,8 @@ function TaskRow({ info, who, timer }: { info: TaskInfo; who?: boolean; timer?: 
             {info.board ? <BoardChip color={info.board.color} className="flex-none text-xs">{info.board.name}</BoardChip> : null}
             <span className="truncate">
               · {info.stage?.name ?? 'No stage'} · {info.client?.name ?? 'Internal'}
-              {who ? ` · ${info.responsible?.name ?? (info.unassigned ? 'nobody on it yet' : 'nobody’s turn')}` : ''}
+              {who ? ` · ${holder ? v.name(holder) : info.unassigned ? 'nobody on it yet' : 'nobody’s turn'}` : ''}
+              {waits}
             </span>
           </span>
         </span>
@@ -79,12 +84,12 @@ export default function Mine() {
 
   const people = useMemo<ComboOption[]>(() => {
     const ids = new Map<string, number>();
-    for (const i of d.team) ids.set(i.responsible?.id ?? '', (ids.get(i.responsible?.id ?? '') ?? 0) + 1);
+    for (const i of d.team) ids.set(withWhom(i) ?? '', (ids.get(withWhom(i) ?? '') ?? 0) + 1);
     return [...ids]
       .map(([id, n]): ComboOption => ({ value: id || 'none', label: id ? v.name(id) : 'Nobody yet', sub: plural(n, 'open task'), tone: id ? v.user(id)?.tone : undefined, avatar: !!id }))
       .sort((a, b) => Number(a.value === 'none') - Number(b.value === 'none') || a.label.localeCompare(b.label));
   }, [d.team, v]);
-  const team = useMemo(() => (who ? d.team.filter((i) => (i.responsible?.id ?? 'none') === who) : d.team), [d.team, who]);
+  const team = useMemo(() => (who ? d.team.filter((i) => (withWhom(i) ?? 'none') === who) : d.team), [d.team, who]);
   const overdue = d.overdue[of];
   const late = d.overdue.mine.length;
 
@@ -92,7 +97,7 @@ export default function Mine() {
     <DashPage title="My dashboard" question={`${fmtLong(v.today)} · ${plural(d.pending.length, 'task')} in your hands${late ? ` · ${late} overdue` : ''}`} allowed={seesMyDashboard(v)}>
       <div className="mt-4 flex flex-col gap-4">
         <Card pad={false} aria-label="My pending work">
-          <CardHeader className="px-[18px] pt-[18px] pb-2" title="My pending work" sub={d.pending.length ? `${plural(d.pending.length, 'task')} that are your turn or that you help on, the most pressing first` : 'Open work that is your turn, or that you help on'} action={<More to="/projects/my-work">My work</More>} />
+          <CardHeader className="px-[18px] pt-[18px] pb-2" title="My pending work" sub={d.pending.length ? `${plural(d.pending.length, 'task')} that are your turn, that you help on, or that wait for someone to take over from you, the most pressing first` : 'Open work that is your turn, or that you help on'} action={<More to="/projects/my-work">My work</More>} />
           {d.pending.length === 0 ? (
             <EmptyState compact title="Nothing is in your hands" body="A task shows here when it is your turn on it, or when you are made a helper on it." />
           ) : (
@@ -136,7 +141,7 @@ export default function Mine() {
             {team.length > SHOWN ? (
               <div className="border-t border-line2 px-[18px] py-2.5 text-sm">
                 <Link to={who && who !== 'none' ? `/projects?view=list&state=open&owner=${who}` : who === 'none' ? '/projects?view=list&state=unassigned' : '/projects?view=list&state=open'} className="font-semibold underline-offset-2 hover:underline">
-                  See all {team.length} on the boards
+                  {who === 'none' ? 'See every unassigned task' : `See all ${team.length}`} on the boards
                 </Link>
               </div>
             ) : null}
@@ -187,6 +192,7 @@ export default function Mine() {
 function OverdueRow({ info, who }: { info: TaskInfo; who: boolean }) {
   const v = useView();
   const openTask = useOpenTask();
+  const holder = withWhom(info);
   return (
     <li data-task={info.task.id}>
       <button type="button" onClick={() => openTask(info.task.id)} className="ui-press flex w-full items-center gap-3 border-t border-line2 px-[18px] py-2.5 text-left hover:bg-bg">
@@ -194,7 +200,7 @@ function OverdueRow({ info, who }: { info: TaskInfo; who: boolean }) {
           <span className="block truncate font-medium">{info.task.title}</span>
           <span className="block truncate text-xs text-ink3">
             {info.client?.name ?? 'Internal'} · {info.board?.name}
-            {who ? ` · ${info.responsible?.name ?? 'Nobody on it'}` : ''}
+            {who ? ` · ${holder ? v.name(holder) : 'Nobody on it'}` : ''}
           </span>
         </span>
         <Pill tone="bad">{plural(diffDays(v.today, info.task.dueOn), 'day')} late</Pill>
